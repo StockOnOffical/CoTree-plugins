@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import archiver from "archiver";
 import { computePluginPackageDigest, validatePluginManifest } from "@cotree/agent-plugins";
-import { toolDefinitions } from "../src/mcp.js";
+import { buildPluginManifestTools } from "../src/mcp.js";
 
 const source = fileURLToPath(new URL("../", import.meta.url));
 const pluginRoot = path.resolve(source, "..");
@@ -49,9 +49,7 @@ for (const input of Object.keys(bundle.metafile!.inputs)) {
 }
 await writeFile(path.join(directory, "THIRD_PARTY_NOTICES.txt"), licenses.join("\n"));
 const manifest = JSON.parse(await readFile(path.join(pluginRoot, "plugin.json"), "utf8"));
-manifest.tools = toolDefinitions.map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
-  outputSchema: { type: "object" }, riskLevel: "readOnlyHint" in (tool.annotations ?? {}) ? "low" : "medium",
-  idempotent: ["messaging_status", "messaging_workspaces", "messaging_start", "messaging_stop"].includes(tool.name), timeoutMs: 60000, requiresApproval: false }));
+manifest.tools = buildPluginManifestTools();
 manifest.integrity = { algorithm: "sha256", digest: "0".repeat(64) };
 const manifestPath = path.join(directory, "plugin.json");
 await writeFile(manifestPath, JSON.stringify(manifest, null, 2));

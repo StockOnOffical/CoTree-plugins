@@ -21,6 +21,26 @@ export const toolDefinitions = [
   { name: "messaging_reply", description: "向已接收消息的原始聊天发送补充回复。messageId 使用 status 的收据 ID；requestId 必须稳定，重试保持相同正文。仅在用户要求发送时使用。", inputSchema: { type: "object" as const, properties: { messageId: id, requestId: id, text: { type: "string" as const, minLength: 1, maxLength: 32000 } }, required: ["messageId", "requestId", "text"], additionalProperties: false } }
 ];
 
+const HIGH_RISK_OUTBOUND_TOOLS = new Set(["messaging_reply", "messaging_retry_delivery"]);
+const IDEMPOTENT_MESSAGING_TOOLS = new Set(["messaging_status", "messaging_workspaces", "messaging_start", "messaging_stop"]);
+
+export function buildPluginManifestTools() {
+  return toolDefinitions.map((tool) => {
+    const readOnly = Boolean(tool.annotations && "readOnlyHint" in tool.annotations && tool.annotations.readOnlyHint === true);
+    const requiresOutboundApproval = HIGH_RISK_OUTBOUND_TOOLS.has(tool.name);
+    return {
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      outputSchema: { type: "object" as const },
+      riskLevel: readOnly ? "low" as const : requiresOutboundApproval ? "high" as const : "medium" as const,
+      idempotent: IDEMPOTENT_MESSAGING_TOOLS.has(tool.name),
+      timeoutMs: 60000,
+      requiresApproval: requiresOutboundApproval
+    };
+  });
+}
+
 export function createMcpServer(file: string, bridge = new Bridge(file, createAdapter)) {
   const server = new Server({ name: "cotree-feishu-dingtalk", version: "0.1.0" }, { capabilities: { tools: {} } });
   // Serialize control calls so configure, start and stop cannot race.

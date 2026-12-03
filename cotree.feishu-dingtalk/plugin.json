@@ -2,7 +2,7 @@
   "manifestVersion": 3,
   "id": "cotree.feishu-dingtalk",
   "name": "飞书与钉钉",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "通过配置面板接入飞书和钉钉，界面保存凭据、选择工作区、检查连接及启停消息服务。后台自动由 CoTree 管理，需要 Node.js 22.13+。",
   "minKernelVersion": "0.1.0",
   "entry": "dist/plugin.mjs",
