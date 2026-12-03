@@ -1,7 +1,7 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { defineService, type PluginServiceContext } from "@cotree/plugin-sdk/service";
-import type { PluginJsonValue, PluginUiJsonObject } from "@cotree/plugin-sdk";
+import { createPluginSubscriptionWaitRef, type PluginJsonValue, type PluginUiJsonObject } from "@cotree/plugin-sdk";
 import {
   ALL_CLI_ENGINES,
   DEFAULT_EXTERNAL_CLI_SETTINGS,
@@ -11,6 +11,7 @@ import {
   PLUGIN_RESOURCE_QUOTAS,
   PLUGIN_SLASH_COMMANDS,
   PLUGIN_VERSION,
+  SERVICE_ID,
   TRANSIENT_READ_RETRY_BACKOFF_MS,
   estimateModelContextWindow,
   evaluateUnsupportedRequestOptions,
@@ -25,6 +26,7 @@ import {
   isTerminalCliStatus,
   listUnsupportedCapabilities,
   mapApprovalPolicyToPermissionMode,
+  mapPermissionModeToClaudeMode,
   normalizeRelativeCwd,
   parseExternalCliSettings,
   resolveAcpCommandExecutable,
@@ -106,12 +108,21 @@ const CHECKPOINT_PROVIDER_CACHE_KEY = "provider-cache";
 const CHECKPOINT_SESSION_PREFIX = "session:";
 const MODEL_CATALOG_TTL_MS = 5 * 60_000;
 const MAX_TIMELINE_EVENTS = 500;
-const MAX_RECENT_DELTAS = 500;
+const MAX_RECENT_DELTAS = 200;
+const MAX_RECENT_DELTA_BYTES_PER_SESSION = 512 * 1024;
 const MAX_RAW_TAIL_CHARS = 24_576;
 const MAX_ASSISTANT_CHARS = 64_000;
 const MAX_BLOCK_TEXT_CHARS = 24_000;
 const MAX_FULL_BLOCK_TEXT_CHARS = 262_144;
+const MAX_FULL_TEXT_BYTES_PER_SESSION = 4 * 1024 * 1024;
+const MAX_GLOBAL_FULL_TEXT_BYTES = 48 * 1024 * 1024;
 const WIRE_BLOCK_OMIT_THRESHOLD = 8_192;
+const HEAVY_OMIT_UPSERT_INTERVAL_MS = 500;
+const MAX_WIRE_EVENT_BYTES = 256 * 1024;
+const MAX_SESSION_WAKE_BYTES = 48 * 1024;
+const MAX_WIRE_META_JSON_BYTES = 16 * 1024;
+const MAX_WIRE_EVENT_DATA_BYTES = 16 * 1024;
+const AGENT_INLINE_BLOCK_CAP_MS = 30_000;
 const MAX_PERSISTED_SESSIONS = 48;
 const MAX_PERSISTED_TURNS = 64;
 const MAX_PERSISTED_BLOCKS_PER_TURN = 60;
@@ -161,6 +172,8 @@ type SessionRecord = {
   turns: CliTranscriptTurn[];
   blockIndex: Map<string, CliTranscriptBlock>;
   blockFullText: Map<string, string>;
+  blockFullTextBytes: number;
+  blockOmitEmitAt: Map<string, number>;
   pendingInterventions: CliPendingIntervention[];
   queue: CliQueuedMessage[];
   queuePaused: boolean;
@@ -184,13 +197,20 @@ type SessionRecord = {
   readerActive: boolean;
   emitTimer?: ReturnType<typeof setTimeout>;
   pendingEmitEvent?: CliTimelineEvent;
+  deltaSeq: number;
   pendingDeltas: CliTranscriptDelta[];
-  recentDeltas: Array<{ seq: number; delta: CliTranscriptDelta }>;
+  recentDeltas: Array<{ seq: number; delta: CliTranscriptDelta; bytes: number }>;
+  recentDeltasBytes: number;
   lastRailFingerprint: string;
   gitEnabled?: boolean;
   codexHost?: CodexSharedHost;
   claudeSession?: ClaudeSdkSession;
   acpSession?: UniversalAcpSession;
+  antigravitySpawnFlags?: {
+    model?: string;
+    permissionMode: CliPermissionMode;
+    interactionMode: CliInteractionMode;
+  };
   drainingQueue: boolean;
 };
 
@@ -214,6 +234,7 @@ type WaitSubscription = {
   toolCallId?: string;
   eventLimit: number;
   createdAt: string;
+  auto?: boolean;
 };
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -328,9 +349,22 @@ function sanitizePersistedTurns(turns: CliTranscriptTurn[]): CliTranscriptTurn[]
   }));
 }
 
-function makeToolError(code: string, message: string, recoverable = true): PluginUiJsonObject {
+class ExternalCliPreDispatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExternalCliPreDispatchError";
+  }
+}
+
+function makeToolError(
+  code: string,
+  message: string,
+  recoverable = true,
+  output?: PluginUiJsonObject
+): PluginUiJsonObject {
   return {
     ok: false,
+    ...(output ? { output } : {}),
     error: {
       code,
       message,
@@ -390,6 +424,189 @@ let dirtyIndex = false;
 let dirtyPrefs = false;
 let dirtyProviderCache = false;
 const deletedSessionIds = new Set<string>();
+const globalFullTextOrder = new Map<string, { session: SessionRecord; blockId: string; bytes: number }>();
+let globalFullTextBytes = 0;
+
+function fullTextKey(cliSessionId: string, blockId: string): string {
+  return `${cliSessionId}\0${blockId}`;
+}
+
+function deleteBlockFullTextEntry(session: SessionRecord, blockId: string): void {
+  const existing = session.blockFullText.get(blockId);
+  if (existing !== undefined) {
+    const prevBytes = Buffer.byteLength(existing, "utf8");
+    session.blockFullText.delete(blockId);
+    session.blockFullTextBytes = Math.max(0, session.blockFullTextBytes - prevBytes);
+  }
+  const key = fullTextKey(session.cliSessionId, blockId);
+  const globalEntry = globalFullTextOrder.get(key);
+  if (globalEntry) {
+    globalFullTextOrder.delete(key);
+    globalFullTextBytes = Math.max(0, globalFullTextBytes - globalEntry.bytes);
+  }
+}
+
+function clearSessionFullText(session: SessionRecord): void {
+  for (const blockId of [...session.blockFullText.keys()]) {
+    deleteBlockFullTextEntry(session, blockId);
+  }
+  session.blockFullText.clear();
+  session.blockFullTextBytes = 0;
+  session.blockOmitEmitAt.clear();
+}
+
+function setBlockFullText(session: SessionRecord, blockId: string, text: string): void {
+  deleteBlockFullTextEntry(session, blockId);
+  const bytes = Buffer.byteLength(text, "utf8");
+  session.blockFullText.set(blockId, text);
+  session.blockFullTextBytes += bytes;
+  const key = fullTextKey(session.cliSessionId, blockId);
+  globalFullTextOrder.set(key, { session, blockId, bytes });
+  globalFullTextBytes += bytes;
+
+  while (session.blockFullTextBytes > MAX_FULL_TEXT_BYTES_PER_SESSION && session.blockFullText.size > 1) {
+    const oldestBlockId = session.blockFullText.keys().next().value;
+    if (!oldestBlockId) break;
+    deleteBlockFullTextEntry(session, oldestBlockId);
+  }
+  while (globalFullTextBytes > MAX_GLOBAL_FULL_TEXT_BYTES && globalFullTextOrder.size > 1) {
+    const oldest = globalFullTextOrder.values().next().value;
+    if (!oldest) break;
+    deleteBlockFullTextEntry(oldest.session, oldest.blockId);
+  }
+}
+
+function jsonByteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value ?? null), "utf8");
+}
+
+function compactRecordForWire(
+  input: Record<string, unknown> | undefined,
+  maxBytes: number
+): Record<string, unknown> | undefined {
+  if (!input) return undefined;
+  if (jsonByteLength(input) <= maxBytes) return input;
+  const compacted: Record<string, unknown> = {};
+  let used = 2;
+  for (const [key, val] of Object.entries(input)) {
+    let nextVal: unknown = val;
+    if (typeof val === "string" && val.length > 512) {
+      nextVal = truncateText(val, 512);
+    } else if (val && typeof val === "object" && jsonByteLength(val) > 2_048) {
+      nextVal = truncateText(JSON.stringify(val), 512);
+    }
+    const entryBytes = jsonByteLength(key) + jsonByteLength(nextVal) + 4;
+    if (used + entryBytes > maxBytes) {
+      compacted._wireTruncated = true;
+      break;
+    }
+    compacted[key] = nextVal;
+    used += entryBytes;
+  }
+  return compacted;
+}
+
+function compactTimelineEventForWire(event: CliTimelineEvent | undefined): CliTimelineEvent | undefined {
+  if (!event) return undefined;
+  const summary = event.summary.length > 2_000 ? truncateText(event.summary, 2_000) : event.summary;
+  const data = compactRecordForWire(event.data, MAX_WIRE_EVENT_DATA_BYTES);
+  if (summary === event.summary && data === event.data) return event;
+  return {
+    ...event,
+    summary,
+    ...(data ? { data } : {})
+  };
+}
+
+function effectiveEmitCoalesceMs(): number {
+  let active = 0;
+  for (const session of sessions.values()) {
+    if (!session.executionSettled && (session.status === "running" || session.status === "starting")) {
+      active += 1;
+    }
+  }
+  if (active > 8) return 140;
+  if (active >= 4) return 80;
+  return SSE_COALESCE_MS;
+}
+
+function effectivePersistDebounceMs(): number {
+  return dirtySessionIds.size >= 4 ? 1_000 : PERSIST_DEBOUNCE_MS;
+}
+
+function shrinkPayloadToWireBudget(topic: string, strict: PluginJsonValue): PluginJsonValue {
+  if (jsonByteLength(strict) <= MAX_WIRE_EVENT_BYTES) return strict;
+  if (!strict || typeof strict !== "object" || Array.isArray(strict)) {
+    return typeof strict === "string" ? truncateText(strict, 32_000) : strict;
+  }
+  const rec = strict as Record<string, PluginJsonValue>;
+  if (topic === "engines.updated" && rec.engines && typeof rec.engines === "object" && !Array.isArray(rec.engines)) {
+    const slimEngines: Record<string, unknown> = {};
+    for (const [eng, rawVal] of Object.entries(rec.engines as Record<string, unknown>)) {
+      const engObj = asObject(rawVal);
+      const catalog = asObject(engObj.modelCatalog);
+      const models = Array.isArray(catalog.models)
+        ? catalog.models.slice(0, 40).map((m) => {
+            const mo = asObject(m);
+            return {
+              id: mo.id,
+              displayName: mo.displayName,
+              ...(mo.isDefault ? { isDefault: true } : {}),
+              ...(mo.group ? { group: mo.group } : {}),
+              ...(Array.isArray(mo.supportedReasoningEfforts)
+                ? { supportedReasoningEfforts: mo.supportedReasoningEfforts }
+                : {})
+            };
+          })
+        : undefined;
+      slimEngines[eng] = {
+        ...engObj,
+        ...(models ? { modelCatalog: { ...catalog, models, slashCommands: undefined } } : {})
+      };
+    }
+    const candidate = toStrictJsonValue({ engines: slimEngines });
+    if (jsonByteLength(candidate) <= MAX_WIRE_EVENT_BYTES) return candidate;
+  }
+  if (topic === "rail.updated" && rec.summary && typeof rec.summary === "object" && !Array.isArray(rec.summary)) {
+    const summary = rec.summary as Record<string, unknown>;
+    const candidate = toStrictJsonValue({
+      summary: {
+        ...summary,
+        pendingInterventions: Array.isArray(summary.pendingInterventions)
+          ? (summary.pendingInterventions as Array<Record<string, unknown>>).slice(0, 8).map((item) => ({
+              id: item.id,
+              requestId: item.requestId,
+              kind: item.kind,
+              method: item.method,
+              title: typeof item.title === "string" ? truncateText(item.title, 200) : "",
+              details: {},
+              createdAt: item.createdAt
+            }))
+          : [],
+        ...(typeof summary.lastAssistantPreview === "string"
+          ? { lastAssistantPreview: truncateText(summary.lastAssistantPreview, 240) }
+          : {}),
+        ...(typeof summary.lastError === "string" ? { lastError: truncateText(summary.lastError, 500) } : {})
+      }
+    });
+    if (jsonByteLength(candidate) <= MAX_WIRE_EVENT_BYTES) return candidate;
+  }
+  return toStrictJsonValue({
+    truncated: true,
+    topic,
+    ...(typeof rec.cliSessionId === "string" ? { cliSessionId: rec.cliSessionId } : {}),
+    ...(typeof rec.latestSeq === "number" ? { latestSeq: rec.latestSeq } : {})
+  });
+}
+
+function safeEmitEvent(ctx: PluginServiceContext | undefined, topic: string, payload: unknown): Promise<void> {
+  if (!ctx || ctx.signal.aborted) return Promise.resolve();
+  const strict = shrinkPayloadToWireBudget(topic, toStrictJsonValue(payload));
+  if (jsonByteLength(strict) > MAX_WIRE_EVENT_BYTES) {
+    return Promise.resolve();
+  }
+  return ctx.events.emit(topic, strict).catch(() => undefined);
+}
 let runtimeSettings: ExternalCliRuntimeSettings = {
   ...DEFAULT_EXTERNAL_CLI_SETTINGS,
   historyLimits: { ...DEFAULT_EXTERNAL_CLI_SETTINGS.historyLimits }
@@ -602,25 +819,30 @@ function historyToSummary(record: CliPersistedSessionRecord): CliSessionSummary 
   };
 }
 
-function projectBlockForWire(session: SessionRecord | undefined, block: CliTranscriptBlock): CliTranscriptBlock {
+function projectBlockForWire(
+  session: SessionRecord | undefined,
+  block: CliTranscriptBlock,
+  maxTextChars = WIRE_BLOCK_OMIT_THRESHOLD
+): CliTranscriptBlock {
   const fullLen = session?.blockFullText.get(block.id)?.length ?? block.text.length;
   const heavyKind = block.kind === "command" || block.kind === "file_change" || block.kind === "tool";
-  if (heavyKind && block.text.length > WIRE_BLOCK_OMIT_THRESHOLD) {
+  const wireMeta = compactRecordForWire(block.meta, MAX_WIRE_META_JSON_BYTES);
+  const clonedMeta = wireMeta ? { ...wireMeta } : undefined;
+  const needsTrunc = (heavyKind && block.text.length > maxTextChars) || block.text.length > Math.max(maxTextChars, MAX_BLOCK_TEXT_CHARS);
+  if (needsTrunc) {
     return {
       ...block,
-      text: `${block.text.slice(0, WIRE_BLOCK_OMIT_THRESHOLD)}\n...[已省略剩余输出，点击展开完整内容]`,
+      ...(clonedMeta ? { meta: clonedMeta } : {}),
+      text: `${block.text.slice(0, maxTextChars)}\n...[已省略剩余输出，点击展开完整内容]`,
       outputOmitted: true,
       totalTextChars: fullLen
     };
   }
-  if (fullLen > block.text.length) {
-    return {
-      ...block,
-      outputOmitted: true,
-      totalTextChars: fullLen
-    };
-  }
-  return block;
+  return {
+    ...block,
+    ...(clonedMeta ? { meta: clonedMeta } : {}),
+    ...(fullLen > block.text.length ? { outputOmitted: true, totalTextChars: fullLen } : {})
+  };
 }
 
 function projectTurnForWire(session: SessionRecord | undefined, turn: CliTranscriptTurn): CliTranscriptTurn {
@@ -792,7 +1014,7 @@ function schedulePersist(options: { sessionId?: string; prefs?: boolean; provide
     const ctx = lifecycleContext;
     if (!ctx?.checkpoints || ctx.signal.aborted) return;
     void flushDirtyPersistence(ctx, false);
-  }, PERSIST_DEBOUNCE_MS);
+  }, effectivePersistDebounceMs());
   persistTimer.unref?.();
 }
 
@@ -810,28 +1032,301 @@ function listAllSessionSummaries(): CliSessionSummary[] {
 }
 
 // ============================================================================
-// Split Wire Protocol: rail.updated + 45ms coalesced transcript.delta
+// Split Wire Protocol: rail.updated + coalesced, byte-bounded transcript.delta
 // ============================================================================
 
-function pushDelta(session: SessionRecord, delta: CliTranscriptDelta, immediate = false): void {
-  const prev = session.pendingDeltas[session.pendingDeltas.length - 1];
-  if (
-    delta.kind === "block.append" &&
-    prev &&
-    prev.kind === "block.append" &&
-    prev.turnIndex === delta.turnIndex &&
-    prev.blockId === delta.blockId &&
-    prev.delta.length + delta.delta.length <= WIRE_BLOCK_OMIT_THRESHOLD
+function deltaBlockTarget(delta: CliTranscriptDelta): { turnIndex: number; blockId: string } | undefined {
+  if (delta.kind === "block.upsert") {
+    return { turnIndex: delta.turnIndex, blockId: delta.block.id };
+  }
+  if (delta.kind === "block.append" || delta.kind === "block.status") {
+    return { turnIndex: delta.turnIndex, blockId: delta.blockId };
+  }
+  return undefined;
+}
+
+function coalescePendingDelta(pending: CliTranscriptDelta[], delta: CliTranscriptDelta): void {
+  if (delta.kind === "block.upsert") {
+    const cloned: CliTranscriptDelta = {
+      ...delta,
+      block: {
+        ...delta.block,
+        ...(delta.block.meta ? { meta: { ...delta.block.meta } } : {})
+      }
+    };
+    const targetId = cloned.block.id;
+    let firstReplacedIdx = -1;
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      const existing = pending[i]!;
+      const target = deltaBlockTarget(existing);
+      if (target && target.turnIndex === cloned.turnIndex && target.blockId === targetId) {
+        pending.splice(i, 1);
+        firstReplacedIdx = i;
+      }
+    }
+    if (firstReplacedIdx >= 0) {
+      pending.splice(firstReplacedIdx, 0, cloned);
+    } else {
+      pending.push(cloned);
+    }
+    return;
+  }
+
+  if (delta.kind === "block.append") {
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      const existing = pending[i]!;
+      const target = deltaBlockTarget(existing);
+      if (!target || target.turnIndex !== delta.turnIndex || target.blockId !== delta.blockId) {
+        continue;
+      }
+      if (
+        existing.kind === "block.append" &&
+        existing.delta.length + delta.delta.length <= WIRE_BLOCK_OMIT_THRESHOLD
+      ) {
+        pending[i] = {
+          ...existing,
+          delta: existing.delta + delta.delta,
+          updatedAt: delta.updatedAt
+        };
+        return;
+      }
+      if (
+        existing.kind === "block.upsert" &&
+        !existing.block.outputOmitted &&
+        existing.block.text.length + delta.delta.length <= WIRE_BLOCK_OMIT_THRESHOLD
+      ) {
+        pending[i] = {
+          ...existing,
+          block: {
+            ...existing.block,
+            text: existing.block.text + delta.delta,
+            updatedAt: delta.updatedAt
+          }
+        };
+        return;
+      }
+      break;
+    }
+    pending.push({ ...delta });
+    return;
+  }
+
+  if (delta.kind === "block.status") {
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      const existing = pending[i]!;
+      const target = deltaBlockTarget(existing);
+      if (!target || target.turnIndex !== delta.turnIndex || target.blockId !== delta.blockId) {
+        continue;
+      }
+      if (existing.kind === "block.status") {
+        pending[i] = { ...delta, ...(delta.meta ? { meta: { ...delta.meta } } : {}) };
+        return;
+      }
+      if (existing.kind === "block.upsert") {
+        pending[i] = {
+          ...existing,
+          block: {
+            ...existing.block,
+            status: delta.status,
+            ...(delta.title ? { title: delta.title } : {}),
+            ...(delta.meta ? { meta: compactRecordForWire(delta.meta, MAX_WIRE_META_JSON_BYTES) } : {}),
+            updatedAt: delta.updatedAt
+          }
+        };
+        return;
+      }
+      break;
+    }
+    pending.push({ ...delta, ...(delta.meta ? { meta: { ...delta.meta } } : {}) });
+    return;
+  }
+
+  if (delta.kind === "turn.upsert") {
+    const cloned: CliTranscriptDelta = { ...delta };
+    const idx = pending.findIndex((d) => d.kind === "turn.upsert" && d.turn.turnIndex === delta.turn.turnIndex);
+    if (idx >= 0) {
+      pending[idx] = cloned;
+      return;
+    }
+    pending.push(cloned);
+    return;
+  }
+
+  if (delta.kind === "checkpoint.updated") {
+    const cloned: CliTranscriptDelta = { ...delta };
+    const idx = pending.findIndex((d) => d.kind === "checkpoint.updated" && d.turnIndex === delta.turnIndex);
+    if (idx >= 0) {
+      pending[idx] = cloned;
+      return;
+    }
+    pending.push(cloned);
+    return;
+  }
+
+  if (delta.kind === "session.status" || delta.kind === "queue.set" || delta.kind === "interventions.set") {
+    const cloned: CliTranscriptDelta = { ...delta };
+    const idx = pending.findIndex((d) => d.kind === delta.kind);
+    if (idx >= 0) {
+      pending[idx] = cloned;
+      return;
+    }
+    pending.push(cloned);
+    return;
+  }
+
+  pending.push(delta);
+}
+
+function appendCommittedDeltaLog(session: SessionRecord, delta: CliTranscriptDelta): CliTranscriptDelta {
+  // Each committed wire delta gets its own strictly monotonic deltaSeq and is stored as an
+  // immutable entry. Never mutate or re-coalesce an already-committed block.append entry, so
+  // incremental catch-up (view.transcript afterDeltaSeq) and SSE frames can never duplicate text.
+  const seq = ++session.deltaSeq;
+  const sequenced: CliTranscriptDelta = { ...delta, deltaSeq: seq };
+  const bytes = jsonByteLength(sequenced);
+  session.recentDeltas.push({ seq, delta: sequenced, bytes });
+  session.recentDeltasBytes += bytes;
+  while (
+    session.recentDeltas.length > MAX_RECENT_DELTAS ||
+    (session.recentDeltasBytes > MAX_RECENT_DELTA_BYTES_PER_SESSION && session.recentDeltas.length > 1)
   ) {
-    prev.delta += delta.delta;
-    prev.updatedAt = delta.updatedAt;
-  } else {
-    session.pendingDeltas.push(delta);
+    const dropped = session.recentDeltas.shift();
+    if (!dropped) break;
+    session.recentDeltasBytes = Math.max(0, session.recentDeltasBytes - dropped.bytes);
   }
-  session.recentDeltas.push({ seq: session.nextSeq, delta });
-  if (session.recentDeltas.length > MAX_RECENT_DELTAS) {
-    session.recentDeltas.splice(0, session.recentDeltas.length - MAX_RECENT_DELTAS);
+  return sequenced;
+}
+
+function commitPendingDeltas(session: SessionRecord, maxDeltaBudget: number): CliTranscriptDelta[] {
+  if (session.pendingDeltas.length === 0) return [];
+  const rawDeltas = session.pendingDeltas.splice(0, session.pendingDeltas.length);
+  const committed: CliTranscriptDelta[] = [];
+  for (const delta of rawDeltas) {
+    for (const expandedDelta of expandOversizedDeltaForWire(session, delta, maxDeltaBudget)) {
+      committed.push(appendCommittedDeltaLog(session, expandedDelta));
+    }
   }
+  return committed;
+}
+
+function expandOversizedDeltaForWire(
+  session: SessionRecord,
+  delta: CliTranscriptDelta,
+  maxDeltaBytes: number
+): CliTranscriptDelta[] {
+  if (jsonByteLength(delta) <= maxDeltaBytes) return [delta];
+
+  if (delta.kind === "turn.upsert") {
+    const baseTurn: CliTranscriptTurn = {
+      ...delta.turn,
+      prompt: truncateText(delta.turn.prompt, 4_000),
+      blocks: []
+    };
+    const out: CliTranscriptDelta[] = [
+      {
+        kind: "turn.upsert",
+        turn: baseTurn,
+        ...(delta.clientMsgId ? { clientMsgId: delta.clientMsgId } : {})
+      }
+    ];
+    for (const block of delta.turn.blocks) {
+      out.push(
+        ...expandOversizedDeltaForWire(
+          session,
+          { kind: "block.upsert", turnIndex: delta.turn.turnIndex, block: projectBlockForWire(session, block) },
+          maxDeltaBytes
+        )
+      );
+    }
+    return out;
+  }
+
+  if (delta.kind === "block.upsert") {
+    let limit = Math.min(delta.block.text.length, WIRE_BLOCK_OMIT_THRESHOLD);
+    let candidate: CliTranscriptDelta = {
+      ...delta,
+      block: projectBlockForWire(session, delta.block, limit)
+    };
+    while (jsonByteLength(candidate) > maxDeltaBytes && limit > 256) {
+      limit = Math.floor(limit / 2);
+      candidate = {
+        ...delta,
+        block: {
+          ...delta.block,
+          meta: compactRecordForWire(delta.block.meta, 2_048),
+          text: `${delta.block.text.slice(0, limit)}\n...[已省略剩余输出，点击展开完整内容]`,
+          outputOmitted: true,
+          totalTextChars: session.blockFullText.get(delta.block.id)?.length ?? delta.block.totalTextChars ?? delta.block.text.length
+        }
+      };
+    }
+    if (jsonByteLength(candidate) > maxDeltaBytes) {
+      candidate = {
+        kind: "block.upsert",
+        turnIndex: delta.turnIndex,
+        block: {
+          id: delta.block.id,
+          turnIndex: delta.block.turnIndex,
+          kind: delta.block.kind,
+          status: delta.block.status,
+          title: truncateText(delta.block.title, 200),
+          text: "...[输出过大已省略，点击展开完整内容]",
+          outputOmitted: true,
+          totalTextChars: session.blockFullText.get(delta.block.id)?.length ?? delta.block.totalTextChars ?? delta.block.text.length,
+          startedAt: delta.block.startedAt,
+          updatedAt: delta.block.updatedAt
+        }
+      };
+    }
+    return [candidate];
+  }
+
+  if (delta.kind === "block.append") {
+    const chunks: CliTranscriptDelta[] = [];
+    const step = WIRE_BLOCK_OMIT_THRESHOLD;
+    for (let offset = 0; offset < delta.delta.length; offset += step) {
+      chunks.push({
+        kind: "block.append",
+        turnIndex: delta.turnIndex,
+        blockId: delta.blockId,
+        delta: delta.delta.slice(offset, offset + step),
+        updatedAt: delta.updatedAt
+      });
+    }
+    return chunks;
+  }
+
+  if (delta.kind === "interventions.set") {
+    return [
+      {
+        kind: "interventions.set",
+        items: delta.items.slice(0, 16).map((item) => ({
+          ...item,
+          title: truncateText(item.title, 240),
+          details: compactRecordForWire(item.details, 4_096) ?? {}
+        }))
+      }
+    ];
+  }
+
+  if (delta.kind === "queue.set") {
+    return [
+      {
+        kind: "queue.set",
+        paused: delta.paused,
+        queue: delta.queue.slice(0, 50).map((item) => ({
+          ...item,
+          message: truncateText(item.message, 1_000)
+        }))
+      }
+    ];
+  }
+
+  return [delta];
+}
+
+function pushDelta(session: SessionRecord, delta: CliTranscriptDelta, immediate = false): void {
+  coalescePendingDelta(session.pendingDeltas, delta);
   scheduleSessionEmit(session, undefined, immediate);
 }
 
@@ -840,33 +1335,92 @@ function flushSessionEmit(session: SessionRecord): void {
     clearTimeout(session.emitTimer);
     session.emitTimer = undefined;
   }
-  const event = session.pendingEmitEvent;
+  const event = compactTimelineEventForWire(session.pendingEmitEvent);
   session.pendingEmitEvent = undefined;
-  const deltas = session.pendingDeltas.splice(0, session.pendingDeltas.length);
+  if (deletedSessionIds.has(session.cliSessionId) || !sessions.has(session.cliSessionId)) {
+    session.pendingDeltas.length = 0;
+    return;
+  }
+
+  const latestSeq = session.nextSeq - 1;
+  const envelopeOverhead = jsonByteLength({
+    cliSessionId: session.cliSessionId,
+    latestSeq,
+    latestDeltaSeq: session.deltaSeq + session.pendingDeltas.length,
+    deltas: []
+  }) + 64;
+  const maxDeltaBudget = Math.max(16 * 1024, MAX_WIRE_EVENT_BYTES - envelopeOverhead - (event ? jsonByteLength(event) + 64 : 0));
+  const committed = commitPendingDeltas(session, maxDeltaBudget);
+
   const ctx = lifecycleContext;
-  if (!ctx || ctx.signal.aborted || deletedSessionIds.has(session.cliSessionId) || !sessions.has(session.cliSessionId)) return;
+  if (!ctx || ctx.signal.aborted) return;
 
   const railSummary = toRailSummary(session);
   const fp = computeRailFingerprint(railSummary);
   if (fp !== session.lastRailFingerprint) {
     session.lastRailFingerprint = fp;
-    void ctx.events
-      .emit("rail.updated", toStrictJsonValue({ summary: railSummary }))
-      .catch(() => undefined);
+    void safeEmitEvent(ctx, "rail.updated", { summary: railSummary });
   }
 
-  if (deltas.length > 0 || event) {
-    void ctx.events
-      .emit(
-        "transcript.delta",
-        toStrictJsonValue({
-          cliSessionId: session.cliSessionId,
-          latestSeq: session.nextSeq - 1,
-          deltas,
-          ...(event ? { event } : {})
-        })
-      )
-      .catch(() => undefined);
+  if (committed.length === 0 && !event) return;
+
+  const batches: CliTranscriptDelta[][] = [];
+  let currentBatch: CliTranscriptDelta[] = [];
+  let currentBytes = envelopeOverhead;
+  for (const delta of committed) {
+    const deltaBytes = jsonByteLength(delta) + 2;
+    if (currentBatch.length > 0 && currentBytes + deltaBytes > MAX_WIRE_EVENT_BYTES - 1_024) {
+      batches.push(currentBatch);
+      currentBatch = [];
+      currentBytes = envelopeOverhead;
+    }
+    currentBatch.push(delta);
+    currentBytes += deltaBytes;
+  }
+  if (currentBatch.length > 0) {
+    batches.push(currentBatch);
+  }
+
+  if (batches.length === 0 && event) {
+    void safeEmitEvent(ctx, "transcript.delta", {
+      cliSessionId: session.cliSessionId,
+      latestSeq,
+      latestDeltaSeq: session.deltaSeq,
+      deltas: [],
+      event
+    });
+    return;
+  }
+
+  for (let i = 0; i < batches.length; i += 1) {
+    const batch = batches[i]!;
+    const isLast = i === batches.length - 1;
+    const includeEvent = Boolean(isLast && event);
+    const batchLatestDeltaSeq = batch[batch.length - 1]?.deltaSeq ?? session.deltaSeq;
+    const frame: Record<string, unknown> = {
+      cliSessionId: session.cliSessionId,
+      latestSeq,
+      latestDeltaSeq: batchLatestDeltaSeq,
+      deltas: batch,
+      ...(includeEvent ? { event } : {})
+    };
+    if (includeEvent && jsonByteLength(frame) > MAX_WIRE_EVENT_BYTES) {
+      void safeEmitEvent(ctx, "transcript.delta", {
+        cliSessionId: session.cliSessionId,
+        latestSeq,
+        latestDeltaSeq: batchLatestDeltaSeq,
+        deltas: batch
+      });
+      void safeEmitEvent(ctx, "transcript.delta", {
+        cliSessionId: session.cliSessionId,
+        latestSeq,
+        latestDeltaSeq: batchLatestDeltaSeq,
+        deltas: [],
+        event
+      });
+    } else {
+      void safeEmitEvent(ctx, "transcript.delta", frame);
+    }
   }
 }
 
@@ -879,7 +1433,7 @@ function scheduleSessionEmit(session: SessionRecord, event?: CliTimelineEvent, i
   if (session.emitTimer) return;
   session.emitTimer = setTimeout(() => {
     flushSessionEmit(session);
-  }, SSE_COALESCE_MS);
+  }, effectiveEmitCoalesceMs());
   session.emitTimer.unref?.();
 }
 
@@ -891,19 +1445,14 @@ function emitNotificationHint(
 ): void {
   const ctx = lifecycleContext;
   if (!ctx || ctx.signal.aborted || deletedSessionIds.has(session.cliSessionId) || !sessions.has(session.cliSessionId)) return;
-  void ctx.events
-    .emit(
-      "notification.hint",
-      toStrictJsonValue({
-        cliSessionId: session.cliSessionId,
-        engine: session.engine,
-        label: session.label ?? session.cliSessionId,
-        kind,
-        title,
-        body: truncateText(body, 220)
-      })
-    )
-    .catch(() => undefined);
+  void safeEmitEvent(ctx, "notification.hint", {
+    cliSessionId: session.cliSessionId,
+    engine: session.engine,
+    label: session.label ?? session.cliSessionId,
+    kind,
+    title,
+    body: truncateText(body, 220)
+  });
 }
 
 function normalizeSubscriptionReason(
@@ -961,12 +1510,12 @@ function buildBoundedSubscriptionEvents(
     }));
 }
 
-function purgeSubscriptionsForSession(cliSessionId: string): number {
-  let removed = 0;
+function purgeSubscriptionsForSession(cliSessionId: string): string[] {
+  const removed: string[] = [];
   for (const [id, sub] of waitSubscriptions) {
     if (sub.cliSessionId === cliSessionId) {
       waitSubscriptions.delete(id);
-      removed += 1;
+      removed.push(id);
     }
   }
   return removed;
@@ -983,6 +1532,126 @@ function purgeSubscriptionsForRun(runId: string): number {
   return removed;
 }
 
+function buildSubscriptionWaitRef(subscriptionId: string): string {
+  return createPluginSubscriptionWaitRef({
+    pluginId: PLUGIN_ID,
+    serviceId: SERVICE_ID,
+    subscriptionId
+  });
+}
+
+function registerOrReuseWaitSubscription(
+  session: SessionRecord,
+  caller: CallerMetadata,
+  options: { until: WaitUntilMode; afterSeq: number; eventLimit: number; auto?: boolean }
+): { subscriptionId: string; waitRef: string; taskRef: string; afterSeq: number; reused: boolean } {
+  const callerRunKey = caller.runId ?? "";
+  // When a caller explicitly registers a different wait condition (e.g. until='change' or 'settled')
+  // for a session that already has an auto-subscribed turn_or_intervention subscription, supersede
+  // the auto subscription so duplicate overlapping wakes are never emitted for the same turn.
+  if (!options.auto) {
+    for (const [existingId, existing] of [...waitSubscriptions.entries()]) {
+      if (
+        existing.auto &&
+        existing.cliSessionId === session.cliSessionId &&
+        (existing.runId ?? "") === callerRunKey &&
+        existing.until !== options.until
+      ) {
+        waitSubscriptions.delete(existingId);
+      }
+    }
+  }
+  for (const existing of waitSubscriptions.values()) {
+    const sameTarget =
+      existing.cliSessionId === session.cliSessionId &&
+      existing.until === options.until &&
+      (existing.runId ?? "") === callerRunKey;
+    const seqCompatible =
+      options.until === "change" ? existing.afterSeq === options.afterSeq : true;
+    if (sameTarget && seqCompatible) {
+      if (options.until !== "change" && options.afterSeq < existing.afterSeq) {
+        existing.afterSeq = options.afterSeq;
+      }
+      if (!options.auto) existing.auto = false;
+      if (caller.sessionId && !existing.sessionId) existing.sessionId = caller.sessionId;
+      const waitRef = buildSubscriptionWaitRef(existing.subscriptionId);
+      return {
+        subscriptionId: existing.subscriptionId,
+        waitRef,
+        taskRef: waitRef,
+        afterSeq: existing.afterSeq,
+        reused: true
+      };
+    }
+  }
+
+  const subscriptionId = `sub_${randomUUID().slice(0, 12)}`;
+  const sub: WaitSubscription = {
+    subscriptionId,
+    cliSessionId: session.cliSessionId,
+    until: options.until,
+    afterSeq: options.afterSeq,
+    ...(caller.runId ? { runId: caller.runId } : {}),
+    ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+    ...(caller.toolCallId ? { toolCallId: caller.toolCallId } : {}),
+    eventLimit: options.eventLimit,
+    createdAt: new Date().toISOString(),
+    ...(options.auto ? { auto: true } : {})
+  };
+  waitSubscriptions.set(subscriptionId, sub);
+  const waitRef = buildSubscriptionWaitRef(subscriptionId);
+  return {
+    subscriptionId,
+    waitRef,
+    taskRef: waitRef,
+    afterSeq: sub.afterSeq,
+    reused: false
+  };
+}
+
+function maybeAutoSubscribeFields(
+  session: SessionRecord,
+  caller: CallerMetadata | undefined,
+  autoSubscribeInput: unknown,
+  afterSeq: number
+): Record<string, unknown> {
+  if (autoSubscribeInput === false || !caller?.runId) return {};
+  if (
+    session.executionSettled ||
+    isTerminalCliStatus(session.status) ||
+    session.status === "idle" ||
+    session.pendingInterventions.length > 0
+  ) {
+    return {};
+  }
+  const registered = registerOrReuseWaitSubscription(session, caller, {
+    until: "turn_or_intervention",
+    afterSeq,
+    eventLimit: 50,
+    auto: true
+  });
+  return {
+    subscriptionId: registered.subscriptionId,
+    waitRef: registered.waitRef,
+    taskRef: registered.taskRef,
+    wakeMode: "event_push",
+    wakeGuidance:
+      "Auto-subscribed (event_push): no PluginCoTreeExternalCliWait call is needed. Standalone sessions auto-wake on completion/intervention if you finish your turn or do other work; to wait on a multi-CLI barrier or park a Group worker without early submission, call Task({ action: 'wait', targets: [waitRef] })."
+  };
+}
+
+function countRemainingSubscriptionsForTarget(sessionId: string | undefined, runId: string | undefined): number {
+  let count = 0;
+  for (const candidate of waitSubscriptions.values()) {
+    if (sessionId && candidate.sessionId === sessionId) {
+      count += 1;
+    } else if (!sessionId && runId && candidate.runId === runId) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 function dispatchWaitSubscriptions(session: SessionRecord): void {
   if (waitSubscriptions.size === 0) return;
   const ctx = lifecycleContext;
@@ -995,25 +1664,75 @@ function dispatchWaitSubscriptions(session: SessionRecord): void {
     const seq = Math.max(0, session.nextSeq - 1);
     const events = buildBoundedSubscriptionEvents(session, sub.afterSeq, sub.eventLimit);
     const isTerminalDelivery = reason === "settled" || session.executionSettled || isTerminalCliStatus(session.status);
+    const subscriptionClosed = sub.until !== "change" || isTerminalDelivery;
 
     // One-shot trigger & delete for turn_or_intervention / settled / terminal; repeatable cursor advance for change.
-    if (sub.until !== "change" || isTerminalDelivery) {
+    if (subscriptionClosed) {
       waitSubscriptions.delete(sub.subscriptionId);
     } else {
       sub.afterSeq = seq;
     }
 
-    const notificationPayload = toStrictJsonValue({
+    const remainingSubscriptionsForSession = countRemainingSubscriptionsForTarget(sub.sessionId, sub.runId);
+    let boundedEvents = events;
+    let summary = buildCompactWakeSummary(session);
+    let notificationPayload = toStrictJsonValue({
       subscriptionId: sub.subscriptionId,
+      waitRef: buildSubscriptionWaitRef(sub.subscriptionId),
       cliSessionId: session.cliSessionId,
       reason,
       seq,
-      summary: buildCompactWakeSummary(session),
-      events
+      subscriptionClosed,
+      cliSessionSettled: isTerminalDelivery,
+      remainingSubscriptionsForSession,
+      summary,
+      events: boundedEvents
     });
+    if (jsonByteLength(notificationPayload) > MAX_SESSION_WAKE_BYTES) {
+      boundedEvents = boundedEvents.slice(-10);
+      summary = {
+        ...summary,
+        ...(typeof summary.lastAssistantText === "string"
+          ? { lastAssistantText: truncateText(summary.lastAssistantText, 1_000) }
+          : {})
+      };
+      notificationPayload = toStrictJsonValue({
+        subscriptionId: sub.subscriptionId,
+        waitRef: buildSubscriptionWaitRef(sub.subscriptionId),
+        cliSessionId: session.cliSessionId,
+        reason,
+        seq,
+        subscriptionClosed,
+        cliSessionSettled: isTerminalDelivery,
+        remainingSubscriptionsForSession,
+        summary,
+        events: boundedEvents
+      });
+    }
+    if (jsonByteLength(notificationPayload) > MAX_SESSION_WAKE_BYTES) {
+      notificationPayload = toStrictJsonValue({
+        subscriptionId: sub.subscriptionId,
+        waitRef: buildSubscriptionWaitRef(sub.subscriptionId),
+        cliSessionId: session.cliSessionId,
+        reason,
+        seq,
+        subscriptionClosed,
+        cliSessionSettled: isTerminalDelivery,
+        remainingSubscriptionsForSession,
+        summary: {
+          cliSessionId: session.cliSessionId,
+          engine: session.engine,
+          status: session.status,
+          executionSettled: session.executionSettled,
+          latestSeq: seq,
+          ...(session.lastError ? { lastError: truncateText(session.lastError, 500) } : {})
+        },
+        events: boundedEvents.slice(-3)
+      });
+    }
 
     if (ctx) {
-      void ctx.events.emit("cli.session.updated", notificationPayload).catch(() => undefined);
+      void safeEmitEvent(ctx, "cli.session.updated", notificationPayload);
       if (sub.runId && ctx.sessionWake) {
         const wakeRunId = sub.runId;
         void ctx.sessionWake
@@ -1156,11 +1875,29 @@ function startTranscriptTurn(
   return turn;
 }
 
+function markActiveTurnInterrupted(session: SessionRecord): void {
+  const now = new Date().toISOString();
+  const lastTurn = session.turns[session.turns.length - 1];
+  if (lastTurn && (lastTurn.status === "running" || lastTurn.status === "needs_intervention")) {
+    lastTurn.status = "interrupted";
+    lastTurn.endedAt = now;
+    lastTurn.durationMs = Math.max(0, Date.parse(now) - Date.parse(lastTurn.startedAt));
+    for (const blk of lastTurn.blocks) {
+      if (blk.status === "streaming") {
+        blk.status = "interrupted";
+        blk.updatedAt = now;
+      }
+    }
+    pushDelta(session, { kind: "turn.upsert", turn: projectTurnForWire(session, lastTurn) }, true);
+  }
+}
+
 function appendMidTurnSteerBlock(
   session: SessionRecord,
   message: string,
   deliveryMode: string,
-  attachments?: CliAttachmentRef[]
+  attachments?: CliAttachmentRef[],
+  clientMsgId?: string
 ): void {
   const turn = ensureCurrentTurn(session, "steer", "");
   const now = new Date().toISOString();
@@ -1171,12 +1908,16 @@ function appendMidTurnSteerBlock(
     status: "completed",
     title: "运行中插话 (Steer)",
     text: message,
-    meta: { deliveryMode, ...(attachments?.length ? { attachments } : {}) },
+    meta: {
+      deliveryMode,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(clientMsgId ? { clientMsgId } : {})
+    },
     startedAt: now,
     updatedAt: now
   };
   turn.blocks.push(block);
-  pushDelta(session, { kind: "block.upsert", turnIndex: turn.turnIndex, block }, true);
+  pushDelta(session, { kind: "block.upsert", turnIndex: turn.turnIndex, block: projectBlockForWire(session, block) }, true);
 }
 
 function getOrCreateBlock(
@@ -1207,7 +1948,7 @@ function getOrCreateBlock(
   };
   turn.blocks.push(block);
   session.blockIndex.set(scopedKey, block);
-  pushDelta(session, { kind: "block.upsert", turnIndex: turn.turnIndex, block }, false);
+  pushDelta(session, { kind: "block.upsert", turnIndex: turn.turnIndex, block: projectBlockForWire(session, block) }, false);
   return { block, created: true };
 }
 
@@ -1215,7 +1956,7 @@ function appendBlockText(session: SessionRecord, block: CliTranscriptBlock, chun
   if (!chunk) return;
   const prevFull = session.blockFullText.get(block.id) ?? block.text;
   const nextFull = appendBounded(prevFull, chunk, MAX_FULL_BLOCK_TEXT_CHARS);
-  session.blockFullText.set(block.id, nextFull);
+  setBlockFullText(session, block.id, nextFull);
 
   const prevLen = block.text.length;
   block.text = appendBounded(block.text, chunk, MAX_BLOCK_TEXT_CHARS);
@@ -1223,17 +1964,39 @@ function appendBlockText(session: SessionRecord, block: CliTranscriptBlock, chun
   session.updatedAt = now;
 
   const heavyKind = block.kind === "command" || block.kind === "file_change" || block.kind === "tool";
-  if (heavyKind && prevLen >= WIRE_BLOCK_OMIT_THRESHOLD) {
-    // Wire output already hit omission threshold; update status/totalTextChars without streaming huge bytes.
-    pushDelta(
-      session,
-      {
-        kind: "block.upsert",
-        turnIndex: block.turnIndex,
-        block: projectBlockForWire(session, block)
-      },
-      false
-    );
+  if (heavyKind && (prevLen >= WIRE_BLOCK_OMIT_THRESHOLD || block.text.length >= WIRE_BLOCK_OMIT_THRESHOLD)) {
+    // Emit immediately when first crossing WIRE_BLOCK_OMIT_THRESHOLD, then throttle subsequent
+    // totalTextChars refreshes to avoid duplicating 8 KiB wire blocks on every stdout line.
+    const nowMs = Date.now();
+    const lastEmit = session.blockOmitEmitAt.get(block.id);
+    if (lastEmit === undefined || nowMs - lastEmit >= HEAVY_OMIT_UPSERT_INTERVAL_MS) {
+      session.blockOmitEmitAt.set(block.id, nowMs);
+      pushDelta(
+        session,
+        {
+          kind: "block.upsert",
+          turnIndex: block.turnIndex,
+          block: projectBlockForWire(session, block)
+        },
+        false
+      );
+    }
+    return;
+  }
+  if (chunk.length > WIRE_BLOCK_OMIT_THRESHOLD) {
+    for (let offset = 0; offset < chunk.length; offset += WIRE_BLOCK_OMIT_THRESHOLD) {
+      pushDelta(
+        session,
+        {
+          kind: "block.append",
+          turnIndex: block.turnIndex,
+          blockId: block.id,
+          delta: chunk.slice(offset, offset + WIRE_BLOCK_OMIT_THRESHOLD),
+          updatedAt: now
+        },
+        false
+      );
+    }
     return;
   }
   pushDelta(
@@ -1250,10 +2013,11 @@ function appendBlockText(session: SessionRecord, block: CliTranscriptBlock, chun
 }
 
 function replaceBlockText(session: SessionRecord, block: CliTranscriptBlock, fullText: string, now: string): void {
-  session.blockFullText.set(block.id, truncateText(fullText, MAX_FULL_BLOCK_TEXT_CHARS));
+  setBlockFullText(session, block.id, truncateText(fullText, MAX_FULL_BLOCK_TEXT_CHARS));
   block.text = truncateText(fullText, MAX_BLOCK_TEXT_CHARS);
   block.updatedAt = now;
   session.updatedAt = now;
+  session.blockOmitEmitAt.delete(block.id);
   pushDelta(
     session,
     {
@@ -1445,6 +2209,9 @@ function applyParsedAction(session: SessionRecord, action: ParsedProtocolAction)
       session.externalSessionId = action.externalSessionId;
       if (action.model) {
         session.model = action.model;
+        if (session.antigravitySpawnFlags) {
+          session.antigravitySpawnFlags.model = action.model;
+        }
         recordObservedModel(session.engine, action.model);
       }
       if (changed) {
@@ -1482,6 +2249,15 @@ function applyParsedAction(session: SessionRecord, action: ParsedProtocolAction)
       appendBlockText(session, block, action.text, now);
       session.updatedAt = now;
       session.lastActivitySummary = "思考推理中…";
+      notifyWaiters(session);
+      return;
+    }
+
+    case "reasoning_message": {
+      const { block } = getOrCreateBlock(session, action.blockKey ?? "reasoning", "reasoning", "思考过程");
+      block.status = "completed";
+      replaceBlockText(session, block, action.text, now);
+      session.updatedAt = now;
       notifyWaiters(session);
       return;
     }
@@ -1957,7 +2733,7 @@ function applyParsedAction(session: SessionRecord, action: ParsedProtocolAction)
         updatedAt: now
       };
       turn.blocks.push(block);
-      pushDelta(session, { kind: "block.upsert", turnIndex: turn.turnIndex, block }, true);
+      pushDelta(session, { kind: "block.upsert", turnIndex: turn.turnIndex, block: projectBlockForWire(session, block) }, true);
       recordEvent(session, "protocol.notice", action.summary, action.data);
       return;
     }
@@ -2264,6 +3040,7 @@ async function launchEngineProcess(
     ]);
   }
 
+  let dispatchedToExternalAgent = false;
   try {
     // 1. Codex interactive via single shared multi-thread `CodexSharedHost`
     if (session.engine === "codex" && session.mode === "interactive") {
@@ -2320,6 +3097,7 @@ async function launchEngineProcess(
       const turnsBefore = session.completedTurns;
       session.status = "running";
       session.currentTurnAssistantText = "";
+      dispatchedToExternalAgent = true;
       const turnRes = await host.startTurn(callContext, {
         threadId: started.threadId,
         text: effectivePrompt,
@@ -2402,6 +3180,7 @@ async function launchEngineProcess(
       );
 
       session.claudeSession = claudeSession;
+      dispatchedToExternalAgent = true;
       claudeSession.start(callContext);
 
       await Promise.race([
@@ -2520,6 +3299,7 @@ async function launchEngineProcess(
         }
         if (effectivePrompt) {
           session.status = "running";
+          dispatchedToExternalAgent = true;
           await acpSession.sendPrompt(callContext, effectivePrompt, options.attachments);
         } else {
           session.status = "idle";
@@ -2583,6 +3363,7 @@ async function launchEngineProcess(
             session.externalSessionId = res.externalSessionId;
             if (effectivePrompt) {
               session.status = "running";
+              dispatchedToExternalAgent = true;
               await retryAcp.sendPrompt(callContext, effectivePrompt, options.attachments);
             } else {
               session.status = "idle";
@@ -2612,6 +3393,7 @@ async function launchEngineProcess(
             prompt: effectivePrompt,
             ...(session.model ? { model: session.model } : {}),
             ...(session.sandbox ? { sandbox: session.sandbox } : {}),
+            permissionMode: session.permissionMode,
             extraArgs: session.extraArgs
           })
         : session.engine === "claude"
@@ -2619,7 +3401,8 @@ async function launchEngineProcess(
               ...(effectivePrompt ? { prompt: effectivePrompt } : {}),
               ...(session.model ? { model: session.model } : {}),
               ...(session.reasoningEffort ? { reasoningEffort: session.reasoningEffort } : {}),
-              ...(session.approvalPolicy ? { approvalPolicy: session.approvalPolicy } : {}),
+              approvalPolicy:
+                session.approvalPolicy ?? mapPermissionModeToClaudeMode(session.permissionMode, session.interactionMode),
               ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
               extraArgs: session.extraArgs
             })
@@ -2627,11 +3410,9 @@ async function launchEngineProcess(
             ? buildAntigravitySpawnArgs(session.mode, {
                 ...(effectivePrompt ? { prompt: effectivePrompt } : {}),
                 ...(session.model ? { model: session.model } : {}),
-                ...(session.permissionMode === "full_access"
-                  ? { approvalPolicy: "never" }
-                  : session.approvalPolicy
-                    ? { approvalPolicy: session.approvalPolicy }
-                    : {}),
+                ...(session.approvalPolicy ? { approvalPolicy: session.approvalPolicy } : {}),
+                permissionMode: session.permissionMode,
+                interactionMode: session.interactionMode,
                 ...(session.sandbox ? { sandbox: session.sandbox } : {}),
                 ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
                 extraArgs: session.extraArgs
@@ -2654,9 +3435,11 @@ async function launchEngineProcess(
                 : buildGeminiSpawnArgs({
                     prompt: effectivePrompt,
                     ...(session.model ? { model: session.model } : {}),
+                    permissionMode: session.permissionMode,
                     extraArgs: session.extraArgs
                   });
 
+    dispatchedToExternalAgent = true;
     const spawned = await callContext.process.spawn(session.engine, args, {
       requestKey: `cli-${session.cliSessionId}-${randomUUID().slice(0, 8)}`,
       cwd: { kind: "workspace-directory", path: session.cwdRelative },
@@ -2666,6 +3449,13 @@ async function launchEngineProcess(
     });
 
     session.processId = spawned.processId;
+    if (session.engine === "antigravity") {
+      session.antigravitySpawnFlags = {
+        ...(session.model ? { model: session.model } : {}),
+        permissionMode: session.permissionMode,
+        interactionMode: session.interactionMode
+      };
+    }
     startBackgroundReader(session, spawned.processId);
 
     if (session.engine === "antigravity" && session.mode === "interactive") {
@@ -2729,8 +3519,14 @@ async function launchEngineProcess(
       pushDelta(session, { kind: "turn.upsert", turn: projectTurnForWire(session, createdTurn) }, true);
     }
     await stopExistingAdapter(session, callContext.process).catch(() => undefined);
+    if (!dispatchedToExternalAgent) {
+      session.executionSettled = true;
+    }
     pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
     schedulePersist({ sessionId: session.cliSessionId });
+    if (!dispatchedToExternalAgent) {
+      throw new ExternalCliPreDispatchError(friendly);
+    }
     throw new Error(friendly);
   }
 }
@@ -2771,6 +3567,8 @@ function promoteHistorySession(record: CliPersistedSessionRecord): SessionRecord
     turns: sanitizePersistedTurns(record.turns),
     blockIndex: new Map(),
     blockFullText: new Map(),
+    blockFullTextBytes: 0,
+    blockOmitEmitAt: new Map(),
     pendingInterventions: [],
     queue: [],
     queuePaused: false,
@@ -2791,8 +3589,10 @@ function promoteHistorySession(record: CliPersistedSessionRecord): SessionRecord
     opChain: Promise.resolve(),
     waiters: new Set(),
     readerActive: false,
+    deltaSeq: 0,
     pendingDeltas: [],
     recentDeltas: [],
+    recentDeltasBytes: 0,
     lastRailFingerprint: "",
     drainingQueue: false
   };
@@ -3490,7 +4290,7 @@ function scheduleBackgroundEngineProbe(callContext: PluginServiceContext, refres
   if (ctx.signal.aborted) return;
   inFlightEngineProbe = runFullEngineProbe(ctx, { includeModels: true, refreshModels })
     .then((engines) => {
-      void ctx.events.emit("engines.updated", toStrictJsonValue({ engines })).catch(() => undefined);
+      void safeEmitEvent(ctx, "engines.updated", { engines });
       return engines;
     })
     .catch(() => cachedEngineSnapshot)
@@ -3629,34 +4429,43 @@ async function handleStart(
   options: { allowEmptyPrompt?: boolean; autoFocus?: boolean } = {}
 ): Promise<Record<string, unknown>> {
   if (!isCliEngine(input.engine)) {
-    throw new Error(`engine must be one of: ${ALL_CLI_ENGINES.join(", ")}.`);
+    throw new ExternalCliPreDispatchError(`engine must be one of: ${ALL_CLI_ENGINES.join(", ")}.`);
   }
   const mode: CliRunMode = input.mode === "oneshot" ? "oneshot" : "interactive";
   const prompt = asNonEmptyString(input.prompt);
   const canStartBlank = options.allowEmptyPrompt === true && mode === "interactive";
   if (!prompt && !canStartBlank) {
-    throw new Error(
+    throw new ExternalCliPreDispatchError(
       mode === "oneshot" ? "oneshot 模式需要填写初始任务指令。" : "prompt must be a non-empty string."
     );
   }
   await refreshRuntimeSettings(callContext);
-  const cwdRelative = normalizeRelativeCwd(input.cwd, runtimeSettings.allowedWorkspaceRoots);
+  let cwdRelative: string;
+  try {
+    cwdRelative = normalizeRelativeCwd(input.cwd, runtimeSettings.allowedWorkspaceRoots);
+  } catch (err) {
+    throw new ExternalCliPreDispatchError(err instanceof Error ? err.message : String(err));
+  }
   const customArgs = sanitizeExtraArgs(input.args);
   const extraArgs = [...customArgs, ...sanitizeExtraArgs(input.extraArgs)].slice(0, 32);
   const customEnv = sanitizeProcessEnvOverrides(input.env);
   const requestedCommand = asNonEmptyString(input.command);
   let customExecutableId: string | undefined;
   if (input.engine === "acp") {
-    const resolved = resolveAcpCommandExecutable(requestedCommand, {
-      customCliAllowlist: runtimeSettings.customCliAllowlist,
-      acpCommandOverride: runtimeSettings.acpCommandOverride,
-      preferenceCommand: enginePreferences.acp?.command
-    });
-    if (resolved.viaOverride) {
-      customExecutableId = resolved.executableId;
+    try {
+      const resolved = resolveAcpCommandExecutable(requestedCommand, {
+        customCliAllowlist: runtimeSettings.customCliAllowlist,
+        acpCommandOverride: runtimeSettings.acpCommandOverride,
+        preferenceCommand: enginePreferences.acp?.command
+      });
+      if (resolved.viaOverride) {
+        customExecutableId = resolved.executableId;
+      }
+    } catch (err) {
+      throw new ExternalCliPreDispatchError(err instanceof Error ? err.message : String(err));
     }
   } else if (requestedCommand) {
-    throw new Error(
+    throw new ExternalCliPreDispatchError(
       `command override is only supported for engine='acp' (got engine='${input.engine}'). Use engine='acp' with a whitelisted command or remove 'command'.`
     );
   }
@@ -3744,6 +4553,8 @@ async function handleStart(
     turns: [],
     blockIndex: new Map(),
     blockFullText: new Map(),
+    blockFullTextBytes: 0,
+    blockOmitEmitAt: new Map(),
     pendingInterventions: [],
     queue: [],
     queuePaused: false,
@@ -3758,8 +4569,10 @@ async function handleStart(
     opChain: Promise.resolve(),
     waiters: new Set(),
     readerActive: false,
+    deltaSeq: 0,
     pendingDeltas: [],
     recentDeltas: [],
+    recentDeltasBytes: 0,
     lastRailFingerprint: "",
     drainingQueue: false
   };
@@ -3816,14 +4629,23 @@ async function handleStart(
       eventLimit: 50,
       signal: callContext.signal
     });
+    const stillRunningAfterInitialWait =
+      waited.reason === "timeout" && !session.executionSettled && !isTerminalCliStatus(session.status);
+    const autoSub = waited.reason === "timeout"
+      ? maybeAutoSubscribeFields(session, caller, input.autoSubscribe, 0)
+      : {};
     return {
       ...waited,
+      ...(stillRunningAfterInitialWait ? { reason: "running", initialWaitElapsed: true } : {}),
+      ...autoSub,
       ...unsupportedFields
     };
   }
 
+  const autoSub = maybeAutoSubscribeFields(session, caller, input.autoSubscribe, 0);
   return {
     ...toSummary(session),
+    ...autoSub,
     ...unsupportedFields,
     recentEvents: session.events.slice(-10)
   };
@@ -3836,7 +4658,7 @@ function requireActiveOrPromotedSession(cliSessionId: string, allowPromoteHistor
     const historical = historyRecords.get(cliSessionId);
     if (historical) return promoteHistorySession(historical);
   }
-  throw new Error(`Managed CLI session not found: ${cliSessionId}`);
+  throw new ExternalCliPreDispatchError(`Managed CLI session not found: ${cliSessionId}`);
 }
 
 async function handleWait(
@@ -3846,10 +4668,39 @@ async function handleWait(
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(input.cliSessionId);
   if (!cliSessionId) throw new Error("cliSessionId is required.");
-  const session = requireActiveOrPromotedSession(cliSessionId, false);
+  const liveSession = sessions.get(cliSessionId);
+  if (!liveSession) {
+    const historical = historyRecords.get(cliSessionId);
+    if (historical) {
+      return {
+        ok: true,
+        pending: false,
+        origin: "history",
+        cliSessionId,
+        reason: "settled",
+        nextAfterSeq: 0,
+        summary: historyToSummary(historical),
+        events: []
+      };
+    }
+    throw new Error(`Managed CLI session not found: ${cliSessionId}`);
+  }
+  const session = liveSession;
   const until: WaitUntilMode =
     input.until === "change" || input.until === "settled" ? input.until : "turn_or_intervention";
-  const mode: "block" | "subscribe" = input.mode === "subscribe" ? "subscribe" : "block";
+  const explicitTimeoutMs =
+    typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) ? input.timeoutMs : undefined;
+  // Event-driven subscribe is the default inside Agent Runs (caller.runId present) unless the caller
+  // explicitly requests mode='block' or passes a short bounded inline timeoutMs (<= 15s).
+  // Direct host/view calls without caller.runId cannot receive session.wake and stay on bounded block.
+  const mode: "block" | "subscribe" =
+    input.mode === "block"
+      ? "block"
+      : input.mode === "subscribe"
+        ? "subscribe"
+        : caller.runId && (explicitTimeoutMs === undefined || explicitTimeoutMs > 15_000)
+          ? "subscribe"
+          : "block";
   const afterSeq =
     typeof input.afterSeq === "number" && Number.isFinite(input.afterSeq) && input.afterSeq >= 0
       ? Math.floor(input.afterSeq)
@@ -3873,67 +4724,62 @@ async function handleWait(
       };
     }
 
-    // Idempotent subscription reuse for identical (cliSessionId, until, afterSeq, runId)
-    const callerRunKey = caller.runId ?? "";
-    for (const existing of waitSubscriptions.values()) {
-      if (
-        existing.cliSessionId === session.cliSessionId &&
-        existing.until === until &&
-        existing.afterSeq === effectiveAfterSeq &&
-        (existing.runId ?? "") === callerRunKey
-      ) {
-        return {
-          ok: true,
-          pending: true,
-          subscriptionId: existing.subscriptionId,
-          cliSessionId: session.cliSessionId,
-          reason: "subscribed",
-          nextAfterSeq: effectiveAfterSeq,
-          resume: { until, afterSeq: effectiveAfterSeq },
-          summary: toSummary(session)
-        };
-      }
-    }
-
-    const subscriptionId = `sub_${randomUUID().slice(0, 12)}`;
-    const sub: WaitSubscription = {
-      subscriptionId,
-      cliSessionId: session.cliSessionId,
+    const registered = registerOrReuseWaitSubscription(session, caller, {
       until,
       afterSeq: effectiveAfterSeq,
-      ...(caller.runId ? { runId: caller.runId } : {}),
-      ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
-      ...(caller.toolCallId ? { toolCallId: caller.toolCallId } : {}),
-      eventLimit,
-      createdAt: new Date().toISOString()
-    };
-    waitSubscriptions.set(subscriptionId, sub);
+      eventLimit
+    });
     return {
       ok: true,
       pending: true,
-      subscriptionId,
+      subscriptionId: registered.subscriptionId,
+      waitRef: registered.waitRef,
+      taskRef: registered.taskRef,
+      wakeMode: "event_push",
       cliSessionId: session.cliSessionId,
       reason: "subscribed",
-      nextAfterSeq: effectiveAfterSeq,
-      resume: { until, afterSeq: effectiveAfterSeq },
+      nextAfterSeq: registered.afterSeq,
+      resume: { until, afterSeq: registered.afterSeq },
       summary: toSummary(session)
     };
   }
 
-  // Compatibility fallback: bounded blocking wait (up to 870s, strictly under host 15-minute clamp).
-  const timeoutMs = asBoundedInt(input.timeoutMs, 60_000, 100, 870_000);
-  return await waitForSession(session, {
+  // Inside Agent Runs, cap inline blocking wait to AGENT_INLINE_BLOCK_CAP_MS (30s) so parallel CLIs
+  // never pin RPC/execution slots for minutes; auto-upgrade to an event-push subscription on timeout.
+  const requestedTimeoutMs = asBoundedInt(input.timeoutMs, caller.runId ? 15_000 : 60_000, 100, 870_000);
+  const inlineBlockCapped = Boolean(caller.runId && requestedTimeoutMs > AGENT_INLINE_BLOCK_CAP_MS);
+  const timeoutMs = inlineBlockCapped ? AGENT_INLINE_BLOCK_CAP_MS : requestedTimeoutMs;
+  const waited = await waitForSession(session, {
     until,
     ...(afterSeq !== undefined ? { afterSeq } : {}),
     timeoutMs,
     eventLimit,
     signal: callContext.signal
   });
+  if (caller.runId && waited.reason === "timeout" && !session.executionSettled && !isTerminalCliStatus(session.status)) {
+    const registered = registerOrReuseWaitSubscription(session, caller, {
+      until,
+      afterSeq: afterSeq ?? Math.max(0, session.nextSeq - 1),
+      eventLimit
+    });
+    return {
+      ...waited,
+      subscriptionId: registered.subscriptionId,
+      waitRef: registered.waitRef,
+      taskRef: registered.taskRef,
+      wakeMode: "event_push",
+      ...(inlineBlockCapped ? { inlineBlockCappedMs: AGENT_INLINE_BLOCK_CAP_MS } : {}),
+      wakeGuidance:
+        "Inline wait window elapsed; auto-subscribed (event_push). Do not loop PluginCoTreeExternalCliWait(mode='block'): park via Task({ action: 'wait', targets: [waitRef] }) or finish your turn to auto-wake."
+    };
+  }
+  return waited;
 }
 
 async function handleSteer(
   input: Record<string, unknown>,
-  callContext: PluginServiceContext
+  callContext: PluginServiceContext,
+  caller?: CallerMetadata
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(input.cliSessionId);
   if (!cliSessionId) throw new Error("cliSessionId is required.");
@@ -4043,7 +4889,10 @@ async function handleSteer(
       recordObservedModel(session.engine, requestedModel);
     }
     if (effectiveEffort) session.reasoningEffort = effectiveEffort;
-    if (requestedPerm) session.permissionMode = requestedPerm;
+    if (requestedPerm) {
+      session.permissionMode = requestedPerm;
+      session.approvalPolicy = undefined;
+    }
     if (effectiveInteraction) session.interactionMode = effectiveInteraction;
     if (effectiveTier) session.serviceTier = effectiveTier;
     if (unsupportedOptions.length > 0) {
@@ -4076,7 +4925,7 @@ async function handleSteer(
 
       if (!alive) {
         if (!session.externalSessionId) {
-          throw new Error("Codex session has exited and has no persisted threadId to resume.");
+          throw new ExternalCliPreDispatchError("Codex session has exited and has no persisted threadId to resume.");
         }
         await launchEngineProcess(session, callContext, {
           prompt: message,
@@ -4100,7 +4949,7 @@ async function handleSteer(
 
       const host = session.codexHost!;
       const threadId = session.externalSessionId;
-      if (!threadId) throw new Error("Codex session does not have an active threadId yet.");
+      if (!threadId) throw new ExternalCliPreDispatchError("Codex session does not have an active threadId yet.");
 
       if (
         session.activeTurnId &&
@@ -4138,7 +4987,7 @@ async function handleSteer(
             session.lastError = undefined;
             if (session.pendingInterventions.length === 0) session.status = "running";
           }
-          appendMidTurnSteerBlock(session, message, "codex.turn_steer", attachments);
+          appendMidTurnSteerBlock(session, message, "codex.turn_steer", attachments, clientMsgId);
           recordEvent(session, "steer.sent", `Codex mid-turn steer sent: ${truncateText(message, 200)}`, {
             deliveryMode: "codex.turn_steer",
             turnId: steerRes.turnId
@@ -4257,7 +5106,7 @@ async function handleSteer(
             priority: "next",
             ...(attachments ? { attachments } : {})
           });
-          appendMidTurnSteerBlock(session, message, "claude.sdk_priority_next", attachments);
+          appendMidTurnSteerBlock(session, message, "claude.sdk_priority_next", attachments, clientMsgId);
           recordEvent(session, "steer.sent", `Claude SDK mid-turn steer sent: ${truncateText(message, 200)}`, {
             deliveryMode: "claude.sdk_priority_next"
           });
@@ -4304,7 +5153,7 @@ async function handleSteer(
         });
         return { delivered: true, deliveryMode: "claude.respawn_resume", ...toSummary(session) };
       }
-      throw new Error("Claude session has exited and has no captured external session ID to resume.");
+      throw new ExternalCliPreDispatchError("Claude session has exited and has no captured external session ID to resume.");
     }
 
     // 3. Universal ACP engines
@@ -4387,7 +5236,18 @@ async function handleSteer(
     // 4. Antigravity interactive
     if (session.engine === "antigravity" && session.mode === "interactive") {
       const alive = !session.executionSettled && !isTerminalCliStatus(session.status) && session.status !== "starting";
-      if (alive && (modelChanged || effortChanged) && session.externalSessionId) {
+      const appliedFlags = session.antigravitySpawnFlags;
+      const agyPermOrInteractionDrifted = Boolean(
+        appliedFlags &&
+          (appliedFlags.permissionMode !== session.permissionMode ||
+            appliedFlags.interactionMode !== session.interactionMode)
+      );
+      const agyModelDrifted = Boolean(appliedFlags && appliedFlags.model !== session.model);
+      const agyFlagsChanged =
+        modelChanged || effortChanged || permChanged || interactionChanged || agyPermOrInteractionDrifted || agyModelDrifted;
+
+      if (alive && agyFlagsChanged && session.externalSessionId) {
+        markActiveTurnInterrupted(session);
         await callContext.process.stop(session.processId).catch(() => undefined);
         session.executionSettled = true;
         await launchEngineProcess(session, callContext, {
@@ -4397,13 +5257,43 @@ async function handleSteer(
           ...(clientMsgId ? { clientMsgId } : {}),
           ...(attachments ? { attachments } : {})
         });
-        recordEvent(session, "steer.sent", switchSummary ?? "Switched antigravity model and resumed.", {
-          deliveryMode: "antigravity.respawn_model_switch"
-        });
-        return { delivered: true, deliveryMode: "antigravity.respawn_model_switch", ...toSummary(session) };
+        const deliveryMode =
+          modelChanged || effortChanged || agyModelDrifted
+            ? "antigravity.respawn_model_switch"
+            : "antigravity.respawn_mode_switch";
+        recordEvent(
+          session,
+          "steer.sent",
+          switchSummary ??
+            `已切换 Antigravity 权限/交互模式 (${session.permissionMode}/${session.interactionMode}) 并续聊。`,
+          {
+            deliveryMode,
+            permissionMode: session.permissionMode,
+            interactionMode: session.interactionMode,
+            ...(session.model ? { model: session.model } : {})
+          }
+        );
+        return {
+          delivered: true,
+          deliveryMode,
+          requestedStrategy: strategy,
+          effectiveStrategy: "next_turn",
+          ...unsupportedFields,
+          ...toSummary(session)
+        };
       }
 
-      if (alive && strategy === "interrupt_and_resume" && session.status === "running" && session.externalSessionId) {
+      const agyBusy =
+        session.status === "running" ||
+        session.status === "needs_intervention" ||
+        session.status === "interrupting";
+      if (alive && strategy === "interrupt_and_resume" && agyBusy) {
+        if (!session.externalSessionId) {
+          throw new ExternalCliPreDispatchError(
+            "Antigravity session has not emitted a conversation ID yet; wait briefly or stop the session before retrying."
+          );
+        }
+        markActiveTurnInterrupted(session);
         await callContext.process.stop(session.processId).catch(() => undefined);
         session.executionSettled = true;
         await launchEngineProcess(session, callContext, {
@@ -4413,7 +5303,18 @@ async function handleSteer(
           ...(clientMsgId ? { clientMsgId } : {}),
           ...(attachments ? { attachments } : {})
         });
-        return { delivered: true, deliveryMode: "antigravity.restart_resume", ...toSummary(session) };
+        recordEvent(session, "steer.sent", `Antigravity interrupted and resumed with steer: ${truncateText(message, 200)}`, {
+          deliveryMode: "antigravity.restart_resume",
+          effectiveStrategy: "interrupt_and_resume"
+        });
+        return {
+          delivered: true,
+          deliveryMode: "antigravity.restart_resume",
+          requestedStrategy: strategy,
+          effectiveStrategy: "interrupt_and_resume",
+          ...unsupportedFields,
+          ...toSummary(session)
+        };
       }
 
       if (alive) {
@@ -4464,7 +5365,7 @@ async function handleSteer(
           ...toSummary(session)
         };
       }
-      throw new Error("antigravity session has exited and has no captured external session ID to resume.");
+      throw new ExternalCliPreDispatchError("antigravity session has exited and has no captured external session ID to resume.");
     }
 
     // 5. Generic oneshot respawn
@@ -4473,7 +5374,7 @@ async function handleSteer(
       session.executionSettled = true;
     }
     if (!session.executionSettled) {
-      throw new Error(
+      throw new ExternalCliPreDispatchError(
         `Engine '${session.engine}' in '${session.mode}' mode does not support in-turn steering; use strategy='interrupt_and_resume' or stop first.`
       );
     }
@@ -4485,8 +5386,10 @@ async function handleSteer(
     });
     return { delivered: true, deliveryMode: "generic.respawn", effectiveStrategy: "next_turn", ...toSummary(session) };
   });
+  const autoSub = maybeAutoSubscribeFields(session, caller, input.autoSubscribe, Math.max(0, session.nextSeq - 1));
   return {
     ...opResult,
+    ...autoSub,
     ...(opResult.effectiveStrategy ? {} : { effectiveStrategy: strategy === "auto" ? "next_turn" : strategy }),
     ...unsupportedFields
   };
@@ -4494,13 +5397,14 @@ async function handleSteer(
 
 async function handleRespond(
   input: Record<string, unknown>,
-  callContext: PluginServiceContext
+  callContext: PluginServiceContext,
+  caller?: CallerMetadata
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(input.cliSessionId);
-  if (!cliSessionId) throw new Error("cliSessionId is required.");
+  if (!cliSessionId) throw new ExternalCliPreDispatchError("cliSessionId is required.");
   const session = requireActiveOrPromotedSession(cliSessionId, false);
   if (session.executionSettled || isTerminalCliStatus(session.status)) {
-    throw new Error(`CLI session ${cliSessionId} is already settled (${session.status}).`);
+    throw new ExternalCliPreDispatchError(`CLI session ${cliSessionId} is already settled (${session.status}).`);
   }
 
   const interventionId = asNonEmptyString(input.interventionId);
@@ -4508,7 +5412,7 @@ async function handleRespond(
     ? session.pendingInterventions.findIndex((item) => item.id === interventionId)
     : 0;
   if (index < 0 || !session.pendingInterventions[index]) {
-    throw new Error(
+    throw new ExternalCliPreDispatchError(
       interventionId
         ? `Pending intervention not found: ${interventionId}`
         : `Session ${cliSessionId} has no pending interventions.`
@@ -4623,9 +5527,11 @@ async function handleRespond(
     }
   );
 
+  const autoSub = maybeAutoSubscribeFields(session, caller, input.autoSubscribe, Math.max(0, session.nextSeq - 1));
   return {
     resolved: true,
     interventionId: intervention.id,
+    ...autoSub,
     ...(degradedMode ? { degradedMode } : {}),
     ...(degradedReason ? { degradedReason } : {}),
     ...toSummary(session)
@@ -4637,7 +5543,7 @@ async function handleStop(
   callContext: PluginServiceContext
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(input.cliSessionId);
-  if (!cliSessionId) throw new Error("cliSessionId is required.");
+  if (!cliSessionId) throw new ExternalCliPreDispatchError("cliSessionId is required.");
   const session = requireActiveOrPromotedSession(cliSessionId, false);
   const mode: CliStopMode = input.mode === "kill" ? "kill" : "interrupt";
   const forceAfterMs = asBoundedInt(input.forceAfterMs, 5_000, 500, 30_000);
@@ -4781,7 +5687,8 @@ async function handleStop(
   }
 
   // mode === "kill": explicitly purge subscriptions so caller-initiated kill produces zero ghost wakes.
-  purgeSubscriptionsForSession(session.cliSessionId);
+  const purgedSubscriptionIds = purgeSubscriptionsForSession(session.cliSessionId);
+  const purgedFields = purgedSubscriptionIds.length > 0 ? { purgedSubscriptionIds } : {};
 
   if (session.codexHost) {
     const host = session.codexHost;
@@ -4809,7 +5716,7 @@ async function handleStop(
       remainingSharedThreads: host.activeThreadCount
     });
     schedulePersist({ sessionId: session.cliSessionId });
-    return { stopped: true, stopMode: "kill", ...toSummary(session) };
+    return { stopped: true, stopMode: "kill", ...purgedFields, ...toSummary(session) };
   }
 
   if (session.claudeSession) {
@@ -4825,7 +5732,7 @@ async function handleStop(
     pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
     recordEvent(session, "process.exited", "Claude SDK session terminated.", { stopMode: "kill" });
     schedulePersist({ sessionId: session.cliSessionId });
-    return { stopped: true, stopMode: "kill", ...toSummary(session) };
+    return { stopped: true, stopMode: "kill", ...purgedFields, ...toSummary(session) };
   }
 
   if (session.acpSession) {
@@ -4841,7 +5748,7 @@ async function handleStop(
     pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
     recordEvent(session, "process.exited", `${session.engine} ACP session terminated.`, { stopMode: "kill" });
     schedulePersist({ sessionId: session.cliSessionId });
-    return { stopped: true, stopMode: "kill", ...toSummary(session) };
+    return { stopped: true, stopMode: "kill", ...purgedFields, ...toSummary(session) };
   }
 
   const snapshot = await callContext.process.stop(session.processId);
@@ -4867,7 +5774,7 @@ async function handleStop(
     ...(snapshot.signal ? { signal: snapshot.signal } : {})
   });
   schedulePersist({ sessionId: session.cliSessionId });
-  return { stopped: snapshot.executionSettled, stopMode: "kill", ...toSummary(session) };
+  return { stopped: snapshot.executionSettled, stopMode: "kill", ...purgedFields, ...toSummary(session) };
 }
 
 // ============================================================================
@@ -4944,22 +5851,37 @@ async function handleQueueAction(
       const [item] = session.queue.splice(idx, 1);
       session.queuePaused = false;
       pushDelta(session, { kind: "queue.set", queue: [...session.queue], paused: false }, true);
-      const result = await handleSteer(
-        {
-          cliSessionId,
-          message: item!.message,
-          strategy: "auto",
-          ...(item!.model ? { model: item!.model } : {}),
-          ...(item!.reasoningEffort ? { reasoningEffort: item!.reasoningEffort } : {}),
-          ...(item!.permissionMode ? { permissionMode: item!.permissionMode } : {}),
-          ...(item!.interactionMode ? { interactionMode: item!.interactionMode } : {}),
-          ...(item!.serviceTier ? { serviceTier: item!.serviceTier } : {}),
-          ...(item!.attachments ? { attachments: item!.attachments } : {}),
-          _fromQueue: true
-        },
-        callContext
-      );
-      return { promoted: true, queue: session.queue, result };
+      const engineCap = ENGINE_CAPABILITIES[session.engine];
+      const isBusy =
+        session.status === "running" ||
+        session.status === "needs_intervention" ||
+        session.status === "starting" ||
+        session.status === "interrupting";
+      const interruptIfUnsupported = payload.interruptIfUnsupported !== false;
+      const promoteStrategy: CliSteerStrategy =
+        isBusy && !engineCap.midTurnSteer && interruptIfUnsupported ? "interrupt_and_resume" : "auto";
+      try {
+        const result = await handleSteer(
+          {
+            cliSessionId,
+            message: item!.message,
+            strategy: promoteStrategy,
+            ...(item!.model ? { model: item!.model } : {}),
+            ...(item!.reasoningEffort ? { reasoningEffort: item!.reasoningEffort } : {}),
+            ...(item!.permissionMode ? { permissionMode: item!.permissionMode } : {}),
+            ...(item!.interactionMode ? { interactionMode: item!.interactionMode } : {}),
+            ...(item!.serviceTier ? { serviceTier: item!.serviceTier } : {}),
+            ...(item!.attachments ? { attachments: item!.attachments } : {}),
+            _fromQueue: true
+          },
+          callContext
+        );
+        return { promoted: true, strategy: promoteStrategy, queue: session.queue, result };
+      } catch (err) {
+        session.queue.splice(idx, 0, item!);
+        pushDelta(session, { kind: "queue.set", queue: [...session.queue], paused: session.queuePaused }, true);
+        throw err;
+      }
     }
     default:
       throw new Error(`Unsupported queue action: ${action ?? "<missing>"}`);
@@ -4990,7 +5912,10 @@ async function handleSetModes(
   const serviceTier = cap.supportsFastMode ? requestedServiceTier : requestedServiceTier === "default" ? "default" : undefined;
   const reasoningEffort = cap.supportsReasoningEffort ? requestedReasoningEffort : undefined;
 
-  if (permissionMode) session.permissionMode = permissionMode;
+  if (permissionMode) {
+    session.permissionMode = permissionMode;
+    session.approvalPolicy = undefined;
+  }
   if (interactionMode) session.interactionMode = interactionMode;
   if (serviceTier) session.serviceTier = serviceTier;
   if (model) {
@@ -5069,7 +5994,8 @@ async function handleCompact(
 
 async function handleFork(
   payload: Record<string, unknown>,
-  callContext: PluginServiceContext
+  callContext: PluginServiceContext,
+  caller?: CallerMetadata
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(payload.cliSessionId);
   if (!cliSessionId) throw new Error("cliSessionId is required.");
@@ -5094,6 +6020,9 @@ async function handleFork(
     executionWorkspace: source.executionWorkspace,
     cwdRelative: source.cwdRelative,
     isWorktree: source.isWorktree,
+    ...(caller?.sessionId ?? source.ownerSessionId ? { ownerSessionId: caller?.sessionId ?? source.ownerSessionId } : {}),
+    ...(caller?.runId ?? source.ownerRunId ? { ownerRunId: caller?.runId ?? source.ownerRunId } : {}),
+    ...(caller?.agentId ?? source.ownerAgentId ? { ownerAgentId: caller?.agentId ?? source.ownerAgentId } : {}),
     ...(source.model ? { model: source.model } : {}),
     ...(source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
     ...(source.approvalPolicy ? { approvalPolicy: source.approvalPolicy } : {}),
@@ -5112,6 +6041,8 @@ async function handleFork(
     turns: copiedTurns,
     blockIndex: new Map(),
     blockFullText: new Map(),
+    blockFullTextBytes: 0,
+    blockOmitEmitAt: new Map(),
     pendingInterventions: [],
     queue: [],
     queuePaused: false,
@@ -5127,8 +6058,10 @@ async function handleFork(
     opChain: Promise.resolve(),
     waiters: new Set(),
     readerActive: false,
+    deltaSeq: 0,
     pendingDeltas: [],
     recentDeltas: [],
+    recentDeltasBytes: 0,
     lastRailFingerprint: "",
     drainingQueue: false
   };
@@ -5210,13 +6143,14 @@ async function handleFork(
     forkMode
   });
   schedulePersist({ sessionId: newId });
-  await callContext.events.emit("focus.changed", { focusedCliSessionId: newId }).catch(() => undefined);
+  await safeEmitEvent(callContext, "focus.changed", { focusedCliSessionId: newId });
   return { forkMode, ...toSummary(forked) };
 }
 
 async function handleHandoff(
   payload: Record<string, unknown>,
-  callContext: PluginServiceContext
+  callContext: PluginServiceContext,
+  caller?: CallerMetadata
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(payload.cliSessionId);
   if (!cliSessionId) throw new Error("cliSessionId is required.");
@@ -5253,6 +6187,9 @@ async function handleHandoff(
     executionWorkspace: source.executionWorkspace,
     cwdRelative: source.cwdRelative,
     isWorktree: source.isWorktree,
+    ...(caller?.sessionId ?? source.ownerSessionId ? { ownerSessionId: caller?.sessionId ?? source.ownerSessionId } : {}),
+    ...(caller?.runId ?? source.ownerRunId ? { ownerRunId: caller?.runId ?? source.ownerRunId } : {}),
+    ...(caller?.agentId ?? source.ownerAgentId ? { ownerAgentId: caller?.agentId ?? source.ownerAgentId } : {}),
     ...(targetModel ? { model: targetModel } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     permissionMode: source.permissionMode,
@@ -5269,6 +6206,8 @@ async function handleHandoff(
     turns: [],
     blockIndex: new Map(),
     blockFullText: new Map(),
+    blockFullTextBytes: 0,
+    blockOmitEmitAt: new Map(),
     pendingInterventions: [],
     queue: [],
     queuePaused: false,
@@ -5285,8 +6224,10 @@ async function handleHandoff(
     opChain: Promise.resolve(),
     waiters: new Set(),
     readerActive: false,
+    deltaSeq: 0,
     pendingDeltas: [],
     recentDeltas: [],
+    recentDeltasBytes: 0,
     lastRailFingerprint: "",
     drainingQueue: false
   };
@@ -5360,11 +6301,13 @@ async function handleHandoff(
     omittedTurns: bundle.omittedTurns
   });
   schedulePersist({ sessionId: newId });
-  await callContext.events.emit("focus.changed", { focusedCliSessionId: newId }).catch(() => undefined);
+  await safeEmitEvent(callContext, "focus.changed", { focusedCliSessionId: newId });
+  const autoSub = prompt ? maybeAutoSubscribeFields(target, caller, payload.autoSubscribe, 0) : {};
   return {
     injectionMode,
     includedTurns: bundle.includedTurns,
     omittedTurns: bundle.omittedTurns,
+    ...autoSub,
     ...toSummary(target)
   };
 }
@@ -5528,7 +6471,7 @@ async function handleImportNativeSession(
   for (const existing of sessions.values()) {
     if (existing.engine === engine && existing.externalSessionId === externalSessionId) {
       focusedCliSessionId = existing.cliSessionId;
-      await callContext.events.emit("focus.changed", { focusedCliSessionId: existing.cliSessionId }).catch(() => undefined);
+      await safeEmitEvent(callContext, "focus.changed", { focusedCliSessionId: existing.cliSessionId });
       return { imported: false, alreadyTracked: true, ...toSummary(existing) };
     }
   }
@@ -5552,7 +6495,7 @@ async function handleImportNativeSession(
     );
     const id = asNonEmptyString(started.cliSessionId);
     if (id) {
-      await callContext.events.emit("focus.changed", { focusedCliSessionId: id }).catch(() => undefined);
+      await safeEmitEvent(callContext, "focus.changed", { focusedCliSessionId: id });
     }
     return { imported: true, ...started };
   }
@@ -5570,7 +6513,7 @@ async function handleImportNativeSession(
     isWorktree: false,
     externalSessionId,
     ...(model ? { model } : {}),
-    permissionMode: enginePreferences[engine]?.permissionMode ?? "supervised",
+    permissionMode: enginePreferences[engine]?.permissionMode ?? runtimeSettings.defaultPermissionMode,
     interactionMode: "default",
     serviceTier: enginePreferences[engine]?.serviceTier ?? "default",
     createdAt: now,
@@ -5582,7 +6525,7 @@ async function handleImportNativeSession(
   historyRecords.set(id, record);
   focusedCliSessionId = id;
   schedulePersist({ sessionId: id });
-  await callContext.events.emit("focus.changed", { focusedCliSessionId: id }).catch(() => undefined);
+  await safeEmitEvent(callContext, "focus.changed", { focusedCliSessionId: id });
   return { imported: true, ...historyToSummary(record) };
 }
 
@@ -5627,6 +6570,7 @@ async function handleDeleteSession(
       live.emitTimer = undefined;
     }
     live.waiters.clear();
+    clearSessionFullText(live);
     sessions.delete(cliSessionId);
   }
 
@@ -5652,19 +6596,12 @@ async function handleDeleteSession(
   const nextFocus = focusedCliSessionId ?? remaining[0]?.cliSessionId ?? null;
 
   const eventCtx = lifecycleContext ?? callContext;
-  await eventCtx.events
-    .emit(
-      "session.deleted",
-      toStrictJsonValue({
-        cliSessionId,
-        focusedCliSessionId: nextFocus
-      })
-    )
-    .catch(() => undefined);
+  await safeEmitEvent(eventCtx, "session.deleted", {
+    cliSessionId,
+    focusedCliSessionId: nextFocus
+  });
   if (focusChanged) {
-    await eventCtx.events
-      .emit("focus.changed", toStrictJsonValue({ focusedCliSessionId: nextFocus }))
-      .catch(() => undefined);
+    await safeEmitEvent(eventCtx, "focus.changed", { focusedCliSessionId: nextFocus });
   }
 
   return {
@@ -5691,6 +6628,7 @@ function buildTranscriptPayload(
     const slice = live.turns.slice(startIdx).map((t) => projectTurnForWire(live, t));
     return {
       summary: toSummary(live),
+      latestDeltaSeq: live.deltaSeq,
       turns: slice,
       hasOlderTurns: startIdx > 0,
       ...(slice[0] ? { oldestTurnIndex: slice[0].turnIndex } : {}),
@@ -5708,6 +6646,7 @@ function buildTranscriptPayload(
     const slice = historical.turns.slice(startIdx).map((t) => projectTurnForWire(undefined, t));
     return {
       summary: historyToSummary(historical),
+      latestDeltaSeq: 0,
       turns: slice,
       hasOlderTurns: startIdx > 0,
       ...(slice[0] ? { oldestTurnIndex: slice[0].turnIndex } : {}),
@@ -5718,7 +6657,29 @@ function buildTranscriptPayload(
   throw new Error(`Managed CLI session not found: ${cliSessionId}`);
 }
 
-function handleRead(input: Record<string, unknown>): Record<string, unknown> {
+function listCallerSubscriptionsForCliSession(
+  cliSessionId: string,
+  caller?: CallerMetadata
+): Array<{ subscriptionId: string; waitRef: string; until: WaitUntilMode; afterSeq: number }> {
+  if (!caller?.runId && !caller?.sessionId) return [];
+  const matches: Array<{ subscriptionId: string; waitRef: string; until: WaitUntilMode; afterSeq: number }> = [];
+  for (const sub of waitSubscriptions.values()) {
+    if (sub.cliSessionId !== cliSessionId) continue;
+    const sameCaller =
+      (caller.sessionId && sub.sessionId === caller.sessionId) ||
+      (caller.runId && sub.runId === caller.runId);
+    if (!sameCaller) continue;
+    matches.push({
+      subscriptionId: sub.subscriptionId,
+      waitRef: buildSubscriptionWaitRef(sub.subscriptionId),
+      until: sub.until,
+      afterSeq: sub.afterSeq
+    });
+  }
+  return matches;
+}
+
+function handleRead(input: Record<string, unknown>, caller?: CallerMetadata): Record<string, unknown> {
   const cliSessionId = asNonEmptyString(input.cliSessionId);
   if (!cliSessionId) {
     return {
@@ -5747,12 +6708,14 @@ function handleRead(input: Record<string, unknown>): Record<string, unknown> {
   const limit = asBoundedInt(input.limit, 50, 1, 200);
   const events = live.events.filter((item) => item.seq > afterSeq).slice(0, limit);
   const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : afterSeq;
+  const activeSubscriptions = listCallerSubscriptionsForCliSession(cliSessionId, caller);
   return {
     ...toSummary(live),
     afterSeq,
     nextSeq,
     hasMore: live.events.some((item) => item.seq > nextSeq),
     events,
+    ...(activeSubscriptions.length > 0 ? { activeSubscriptions } : {}),
     ...(includeTranscript ? { turns: live.turns } : {}),
     ...(includeRawTail
       ? { rawTail: { stdout: live.rawStdoutTail, stderr: live.rawStderrTail } }
@@ -5920,7 +6883,7 @@ export default defineService({
       // Starting with empty history on first run is expected.
     }
 
-    await context.events.emit("service.ready", {
+    await safeEmitEvent(context, "service.ready", {
       pluginId: PLUGIN_ID,
       version: PLUGIN_VERSION,
       controlWorkspace: context.workspace
@@ -5955,22 +6918,22 @@ export default defineService({
             output = await handleWait(toolInput, caller, context);
             break;
           case "steer":
-            output = await handleSteer(toolInput, context);
+            output = await handleSteer(toolInput, context, caller);
             break;
           case "respond":
-            output = await handleRespond(toolInput, context);
+            output = await handleRespond(toolInput, context, caller);
             break;
           case "stop":
             output = await handleStop(toolInput, context);
             break;
           case "read":
-            output = handleRead(toolInput);
+            output = handleRead(toolInput, caller);
             break;
           case "handoff":
-            output = await handleHandoff(toolInput, context);
+            output = await handleHandoff(toolInput, context, caller);
             break;
           case "fork":
-            output = await handleFork(toolInput, context);
+            output = await handleFork(toolInput, context, caller);
             break;
           case "compact":
             output = await handleCompact(toolInput, context);
@@ -5988,12 +6951,20 @@ export default defineService({
             output = await handleImportNativeSession(toolInput, context, caller);
             break;
           default:
-            return makeToolError("EXTERNAL_CLI_TOOL_UNSUPPORTED", `Unsupported tool name: ${toolName ?? "<missing>"}`, false);
+            return makeToolError("EXTERNAL_CLI_TOOL_UNSUPPORTED", `Unsupported tool name: ${toolName ?? "<missing>"}`, false, {
+              execution: "not_started",
+              executionSettled: true
+            });
         }
         return toStrictJsonValue({ ok: true, output });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        return makeToolError("EXTERNAL_CLI_OPERATION_FAILED", message, true);
+        return makeToolError(
+          "EXTERNAL_CLI_OPERATION_FAILED",
+          message,
+          true,
+          error instanceof ExternalCliPreDispatchError ? { execution: "not_started", executionSettled: true } : undefined
+        );
       }
     }
 
@@ -6052,7 +7023,7 @@ export default defineService({
           };
         }
         schedulePersist({ prefs: true });
-        await context.events.emit("preferences.updated", toStrictJsonValue({ enginePreferences })).catch(() => undefined);
+        await safeEmitEvent(context, "preferences.updated", { enginePreferences });
         return toStrictJsonValue({ enginePreferences });
       }
       case "view.list":
@@ -6064,11 +7035,12 @@ export default defineService({
         if (targetId && (sessions.has(targetId) || historyRecords.has(targetId))) {
           focusedCliSessionId = targetId;
           lastExplicitFocusAt = Date.now();
-          await context.events.emit("focus.changed", { focusedCliSessionId: targetId, explicit: true }).catch(() => undefined);
+          await safeEmitEvent(context, "focus.changed", { focusedCliSessionId: targetId, explicit: true });
         }
         return toStrictJsonValue({ focusedCliSessionId: focusedCliSessionId ?? null });
       }
       case "view.transcript": {
+        await refreshRuntimeSettings(context);
         const all = listAllSessionSummaries();
         const engines = await inspectEngines(context, {
           includeModels: true,
@@ -6080,33 +7052,55 @@ export default defineService({
           const changedFocus = focusedCliSessionId !== requestedId;
           focusedCliSessionId = requestedId;
           if (payload.focus === true && changedFocus) {
-            await context.events.emit("focus.changed", { focusedCliSessionId: requestedId }).catch(() => undefined);
+            await safeEmitEvent(context, "focus.changed", { focusedCliSessionId: requestedId });
           }
         }
 
-        const afterSeq = asNumber(payload.afterSeq);
+        const afterDeltaSeq = asNumber(payload.afterDeltaSeq);
         const liveSession = requestedId ? sessions.get(requestedId) : undefined;
-        if (
-          afterSeq !== undefined &&
-          afterSeq > 0 &&
-          liveSession &&
-          liveSession.recentDeltas.length > 0 &&
-          liveSession.recentDeltas[0]!.seq <= afterSeq + 1
-        ) {
-          // Fast incremental catch-up on warm session switch!
-          const missed = liveSession.recentDeltas.filter((d) => d.seq > afterSeq).map((d) => d.delta);
-          return toStrictJsonValue({
-            controlWorkspace: lifecycleContext?.workspace ?? context.workspace,
-            focusedCliSessionId: focusedCliSessionId ?? null,
-            engines,
-            enginePreferences,
-            pluginSlashCommands: PLUGIN_SLASH_COMMANDS,
-            sessions: all,
-            incremental: true,
-            latestSeq: liveSession.nextSeq - 1,
-            summary: toSummary(liveSession),
-            deltas: missed
-          });
+        // Flush any buffered streaming deltas before snapshotting or catching up so
+        // the returned latestDeltaSeq matches liveSession.turns with zero SSE overlap.
+        if (liveSession && liveSession.pendingDeltas.length > 0) {
+          flushSessionEmit(liveSession);
+        }
+        if (afterDeltaSeq !== undefined && afterDeltaSeq >= 0 && liveSession) {
+          if (afterDeltaSeq === liveSession.deltaSeq) {
+            return toStrictJsonValue({
+              controlWorkspace: lifecycleContext?.workspace ?? context.workspace,
+              focusedCliSessionId: focusedCliSessionId ?? null,
+              engines,
+              enginePreferences,
+              defaultPermissionMode: runtimeSettings.defaultPermissionMode,
+              pluginSlashCommands: PLUGIN_SLASH_COMMANDS,
+              sessions: all,
+              incremental: true,
+              latestSeq: liveSession.nextSeq - 1,
+              latestDeltaSeq: liveSession.deltaSeq,
+              summary: toSummary(liveSession),
+              deltas: []
+            });
+          }
+          if (
+            liveSession.recentDeltas.length > 0 &&
+            liveSession.recentDeltas[0]!.seq <= afterDeltaSeq + 1
+          ) {
+            // Fast incremental catch-up on warm session switch or focus reconcile!
+            const missed = liveSession.recentDeltas.filter((d) => d.seq > afterDeltaSeq).map((d) => d.delta);
+            return toStrictJsonValue({
+              controlWorkspace: lifecycleContext?.workspace ?? context.workspace,
+              focusedCliSessionId: focusedCliSessionId ?? null,
+              engines,
+              enginePreferences,
+              defaultPermissionMode: runtimeSettings.defaultPermissionMode,
+              pluginSlashCommands: PLUGIN_SLASH_COMMANDS,
+              sessions: all,
+              incremental: true,
+              latestSeq: liveSession.nextSeq - 1,
+              latestDeltaSeq: liveSession.deltaSeq,
+              summary: toSummary(liveSession),
+              deltas: missed
+            });
+          }
         }
 
         const includeRawTail = payload.includeRawTail === true;
@@ -6120,6 +7114,7 @@ export default defineService({
           focusedCliSessionId: focusedCliSessionId ?? null,
           engines,
           enginePreferences,
+          defaultPermissionMode: runtimeSettings.defaultPermissionMode,
           pluginSlashCommands: PLUGIN_SLASH_COMMANDS,
           sessions: all,
           transcript
@@ -6177,7 +7172,7 @@ export default defineService({
         });
         const startedId = asNonEmptyString(started.cliSessionId);
         if (startedId) {
-          await context.events.emit("focus.changed", { focusedCliSessionId: startedId }).catch(() => undefined);
+          await safeEmitEvent(context, "focus.changed", { focusedCliSessionId: startedId });
         }
         return toStrictJsonValue(started);
       }
@@ -6229,6 +7224,7 @@ export default defineService({
       persistTimer = undefined;
     }
     for (const session of sessions.values()) {
+      clearSessionFullText(session);
       if (session.emitTimer) {
         clearTimeout(session.emitTimer);
         session.emitTimer = undefined;

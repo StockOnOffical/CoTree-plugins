@@ -1,5 +1,6 @@
 import {
   type CliApprovalDecision,
+  type CliInteractionMode,
   type CliInterventionKind,
   type CliModelOption,
   type CliPendingIntervention,
@@ -14,6 +15,7 @@ export type ParsedProtocolAction =
   | { kind: "session_id"; externalSessionId: string; model?: string; summary?: string }
   | { kind: "turn_started"; turnId?: string; summary: string }
   | { kind: "reasoning_delta"; text: string; blockKey?: string; turnId?: string }
+  | { kind: "reasoning_message"; text: string; blockKey?: string; turnId?: string }
   | { kind: "assistant_delta"; text: string; blockKey?: string; turnId?: string }
   | { kind: "assistant_message"; text: string; blockKey?: string; turnId?: string; providerMessageId?: string }
   | { kind: "plan_delta"; text: string; blockKey?: string; title?: string; turnId?: string }
@@ -128,6 +130,7 @@ export function buildCodexSpawnArgs(mode: "interactive" | "oneshot", input: {
   prompt: string;
   model?: string;
   sandbox?: string;
+  permissionMode?: CliPermissionMode;
   extraArgs?: string[];
 }): string[] {
   const extra = input.extraArgs ?? [];
@@ -136,7 +139,11 @@ export function buildCodexSpawnArgs(mode: "interactive" | "oneshot", input: {
   }
   const args = ["exec", "--json"];
   if (input.model) args.push("--model", input.model);
-  if (input.sandbox) args.push("--sandbox", input.sandbox);
+  if (input.sandbox) {
+    args.push("--sandbox", input.sandbox);
+  } else if (input.permissionMode === "full_access") {
+    args.push("--dangerously-bypass-approvals-and-sandbox");
+  }
   args.push(...extra, input.prompt);
   return args;
 }
@@ -469,7 +476,7 @@ export function parseCodexStdoutLine(line: string, nowIso: string, makeIntervent
         }
         if (itemType === "reasoning") {
           const summary = Array.isArray(item?.summary) ? item!.summary.map(String).join("\n") : asString(item?.text);
-          return summary ? [{ kind: "reasoning_delta", text: summary, blockKey: `reason:${keyId}`, ...(turnId ? { turnId } : {}) }] : [];
+          return summary ? [{ kind: "reasoning_message", text: summary, blockKey: `reason:${keyId}`, ...(turnId ? { turnId } : {}) }] : [];
         }
         if (itemType === "commandExecution") {
           const command = stringifyCommand(item?.command);
@@ -780,7 +787,7 @@ export function parseClaudeStdoutLine(line: string, nowIso: string, makeInterven
       const rec = asRecord(block);
       const blockType = asString(rec?.type);
       if (blockType === "thinking" && typeof rec?.thinking === "string" && rec.thinking.length > 0) {
-        actions.push({ kind: "reasoning_delta", text: rec.thinking });
+        actions.push({ kind: "reasoning_message", text: rec.thinking });
       } else if (blockType === "text" && typeof rec?.text === "string") {
         textParts.push(rec.text);
       } else if (blockType === "tool_use") {
@@ -897,6 +904,8 @@ export function buildAntigravitySpawnArgs(mode: "interactive" | "oneshot", input
   prompt?: string;
   model?: string;
   approvalPolicy?: string;
+  permissionMode?: CliPermissionMode;
+  interactionMode?: CliInteractionMode;
   sandbox?: string;
   resumeSessionId?: string;
   extraArgs?: string[];
@@ -905,13 +914,21 @@ export function buildAntigravitySpawnArgs(mode: "interactive" | "oneshot", input
   if (mode === "interactive") {
     args.push("--input-format", "stream-json");
   }
-  if (input.approvalPolicy === "never" || input.approvalPolicy === "bypassPermissions") {
-    args.push("--dangerously-skip-permissions");
-  } else if (input.approvalPolicy === "acceptEdits" || input.approvalPolicy === "accept-edits") {
-    args.push("--mode", "accept-edits");
-  } else if (input.approvalPolicy === "plan") {
+  if (input.interactionMode === "plan" || input.approvalPolicy === "plan") {
     args.push("--mode", "plan");
-  } else if (input.approvalPolicy === "auto") {
+  } else if (
+    input.approvalPolicy === "never" ||
+    input.approvalPolicy === "bypassPermissions" ||
+    (!input.approvalPolicy && input.permissionMode === "full_access")
+  ) {
+    args.push("--dangerously-skip-permissions");
+  } else if (
+    input.approvalPolicy === "acceptEdits" ||
+    input.approvalPolicy === "accept-edits" ||
+    (!input.approvalPolicy && input.permissionMode === "accept_edits")
+  ) {
+    args.push("--mode", "accept-edits");
+  } else if (input.approvalPolicy === "auto" || (!input.approvalPolicy && input.permissionMode === "auto")) {
     args.push("--mode", "auto");
   }
   if (input.sandbox === "read-only" || input.sandbox === "workspace-write") {
@@ -1010,8 +1027,18 @@ export function parseAntigravityStdoutLine(line: string, nowIso: string, makeInt
           ...(params ? { parameters: params } : {})
         });
       } else {
-        const resultPreview = stringifyPreview(toolInfo?.result ?? toolInfo?.output ?? toolInfo?.error ?? update.error);
-        const failed = state === "ERROR" || state === "FAILED" || Boolean(update.error);
+        const toolError = toolInfo?.error ?? update.error;
+        const toolErrorObj = asRecord(toolError);
+        const toolErrorMessage = asString(toolErrorObj?.message);
+        const toolErrorType = asString(toolErrorObj?.type);
+        const formattedError = toolErrorMessage
+          ? toolErrorType
+            ? `${toolErrorType}: ${toolErrorMessage}`
+            : toolErrorMessage
+          : undefined;
+        const resultPreview =
+          formattedError ?? stringifyPreview(toolInfo?.result ?? toolInfo?.output ?? toolError);
+        const failed = state === "ERROR" || state === "FAILED" || Boolean(toolError);
         actions.push({
           kind: "tool_completed",
           blockKey,
@@ -1057,6 +1084,34 @@ export function parseAntigravityStdoutLine(line: string, nowIso: string, makeInt
     const errorMsg = asString(result.error);
     const durationSec = asNumber(result.duration_seconds);
     const usage = asRecord(result.usage);
+    const deniedActions = Array.isArray(result.denied_actions)
+      ? result.denied_actions
+          .map((item) => {
+            const rec = asRecord(item);
+            const action = asString(rec?.action);
+            const displayName = asString(rec?.display_name);
+            if (!action && !displayName) return undefined;
+            return {
+              ...(action ? { action } : {}),
+              ...(displayName ? { displayName } : {})
+            };
+          })
+          .filter((item): item is { action?: string; displayName?: string } => Boolean(item))
+      : [];
+    if (deniedActions.length > 0) {
+      const deniedLabels = deniedActions
+        .map((d) =>
+          d.displayName && d.action && d.displayName !== d.action
+            ? `${d.displayName} (${d.action})`
+            : d.displayName ?? d.action ?? ""
+        )
+        .filter(Boolean)
+        .join("、");
+      actions.push({
+        kind: "notice",
+        summary: `Antigravity CLI 在非交互模式下自动拒绝了权限：${deniedLabels}。请将权限模式切换为「完全放行 (full_access)」后再继续。`
+      });
+    }
     actions.push({
       kind: "turn_completed",
       status,
@@ -1067,7 +1122,8 @@ export function parseAntigravityStdoutLine(line: string, nowIso: string, makeInt
       data: {
         status: rawStatus,
         ...(typeof result.num_turns === "number" ? { numTurns: result.num_turns } : {}),
-        ...(asString(result.finished_reason) ? { finishedReason: asString(result.finished_reason) } : {})
+        ...(asString(result.finished_reason) ? { finishedReason: asString(result.finished_reason) } : {}),
+        ...(deniedActions.length > 0 ? { deniedActions } : {})
       }
     });
     return actions;
@@ -1083,10 +1139,12 @@ export function parseAntigravityStdoutLine(line: string, nowIso: string, makeInt
 export function buildGeminiSpawnArgs(input: {
   prompt: string;
   model?: string;
+  permissionMode?: CliPermissionMode;
   extraArgs?: string[];
 }): string[] {
   const args = ["-p", input.prompt, "--output-format", "stream-json"];
   if (input.model) args.push("-m", input.model);
+  if (input.permissionMode === "full_access") args.push("--yolo");
   if (input.extraArgs?.length) args.push(...input.extraArgs);
   return args;
 }

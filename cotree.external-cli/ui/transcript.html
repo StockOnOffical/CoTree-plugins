@@ -190,13 +190,13 @@
 
                   <div class="composer-pill-select" title="权限模式 (Ctrl+Shift+A 切换)">
                     <span id="composer-perm-icon" class="pill-leading-icon"></span>
-                    <span id="composer-perm-label" class="pill-display-label">受控审批</span>
+                    <span id="composer-perm-label" class="pill-display-label">完全放行</span>
                     <span class="pill-chevron" data-chevron="1"></span>
                     <select id="steer-permission" class="pill-overlay-select" aria-label="权限模式">
-                      <option value="supervised">受控审批</option>
-                      <option value="accept_edits">自动编辑</option>
+                      <option value="full_access" selected>完全放行</option>
                       <option value="auto">AI 审核</option>
-                      <option value="full_access">完全放行</option>
+                      <option value="accept_edits">自动编辑</option>
+                      <option value="supervised">受控审批</option>
                     </select>
                   </div>
 
@@ -248,10 +248,10 @@
       <div class="drawer-grid-2">
         <label>权限模式
           <select id="new-permission" class="cotree-select">
-            <option value="supervised">受控审批 (Supervised)</option>
-            <option value="accept_edits">自动编辑 (Accept Edits)</option>
+            <option value="full_access" selected>完全放行 (Full Access)</option>
             <option value="auto">AI 自动审核 (Auto)</option>
-            <option value="full_access">完全放行 (Full Access)</option>
+            <option value="accept_edits">自动编辑 (Accept Edits)</option>
+            <option value="supervised">受控审批 (Supervised)</option>
           </select>
         </label>
         <label>交互模式

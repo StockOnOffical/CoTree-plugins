@@ -1,5 +1,5 @@
 import { buildPluginToolName } from "@cotree/plugin-sdk";
-import { PLUGIN_ID, PLUGIN_VERSION, SERVICE_ID } from "./shared.js";
+import { PLUGIN_ID, PLUGIN_RESOURCE_QUOTAS, PLUGIN_VERSION, SERVICE_ID } from "./shared.js";
 
 const str = { type: "string", minLength: 1, maxLength: 16_000 };
 const shortStr = { type: "string", minLength: 1, maxLength: 256 };
@@ -19,7 +19,7 @@ const engineProp = {
 const permissionModeProp = {
   type: "string",
   enum: ["supervised", "accept_edits", "auto", "full_access"],
-  description: "Unified permission mode across engines (supervised, accept_edits, auto, full_access)."
+  description: "Unified permission mode across engines (full_access by default; also supports supervised, accept_edits, auto). Note: non-interactive stream-json engines such as antigravity cannot prompt for interactive command approvals and auto-deny shell commands under accept_edits/supervised; keep full_access when command execution is needed."
 };
 
 const interactionModeProp = {
@@ -109,7 +109,8 @@ const makeWorkerPrompt = (
   return (
     `You are the CoTree External CLI Worker (${PLUGIN_ID}.${workerName}) for ${engineLabel}. ` +
     `Load skill ${PLUGIN_ID}.external-cli. ` +
-    `Follow the complete managed lifecycle: ${tInspect} -> ${tStart} -> ${tWait} (prefer mode='subscribe' for long-running tasks so host session.wake wakes you on cli.session.updated with zero polling timeout) -> ${tSteer} / ${tQueue} -> ${tRespond} -> ${tStop} / ${tRead} (plus ${tFork}, ${tHandoff}, ${tUndo} when appropriate). ` +
+    `Follow the event-driven managed lifecycle: ${tInspect} -> ${tStart} (returns cliSessionId and auto-subscribed waitRef) -> while the CLI turn is running, call Task({ action: 'wait', targets: [waitRef] }) to durably park (yielded) with zero blocking polling and without prematurely submitting your assignment -> resume automatically when host session.wake delivers cli.session.updated -> ${tSteer} / ${tQueue} / ${tRespond} (each returns a fresh waitRef when resuming) -> ${tStop} / ${tRead} (plus ${tFork}, ${tHandoff}, ${tUndo} when appropriate). ` +
+    `Never block in long ${tWait}(mode='block') loops and never emit an interim 'waiting...' final reply inside a Group assignment; always park via Task(action='wait', targets:[waitRef]) until you have verified final results. ` +
     `${engineInstruction} ` +
     `Never fabricate or silently assume unsupported engine capabilities: check ${tInspect} capabilities, unsupported, and authStatus first; if a tool reports unsupported=true or degradedReason, report it honestly and use the stated alternative. ` +
     `Never auto-approve destructive or out-of-scope interventions; escalate them clearly. ` +
@@ -154,12 +155,12 @@ export function createManifest() {
       abi: "cotree.plugin.tool.v2",
       isolation: "brokered-process",
       resources: {
-        memoryMb: 512,
-        maxCapabilityRequests: 512,
-        maxConcurrentCapabilities: 16,
-        maxCapabilityOutputBytes: 8_388_608,
-        maxStdoutBytes: 8_388_608,
-        maxStorageBytes: 16_777_216
+        memoryMb: PLUGIN_RESOURCE_QUOTAS.memoryMb,
+        maxCapabilityRequests: PLUGIN_RESOURCE_QUOTAS.maxCapabilityRequests,
+        maxConcurrentCapabilities: PLUGIN_RESOURCE_QUOTAS.maxConcurrentCapabilities,
+        maxCapabilityOutputBytes: PLUGIN_RESOURCE_QUOTAS.maxCapabilityOutputBytes,
+        maxStdoutBytes: PLUGIN_RESOURCE_QUOTAS.maxStdoutBytes,
+        maxStorageBytes: PLUGIN_RESOURCE_QUOTAS.maxStorageBytes
       }
     },
     capabilities: {
@@ -249,7 +250,7 @@ export function createManifest() {
         customViews: true
       },
       storage: {
-        maxBytes: 16_777_216
+        maxBytes: PLUGIN_RESOURCE_QUOTAS.maxStorageBytes
       },
       tools: [
         "SessionQuery",
@@ -280,7 +281,7 @@ export function createManifest() {
           defaultPermissionMode: {
             type: "string",
             enum: ["supervised", "accept_edits", "auto", "full_access"],
-            description: "Default permission mode for new CLI sessions (defaults to 'supervised'; 'auto'/'full_access' must be explicitly chosen)."
+            description: "Default permission mode for new CLI sessions (defaults to 'full_access'; set to 'supervised', 'accept_edits', or 'auto' for stricter approval)."
           },
           acpSilenceTimeoutMs: {
             type: "integer",
@@ -313,7 +314,7 @@ export function createManifest() {
       defaults: {
         allowedWorkspaceRoots: [],
         extraEnvAllowlist: [],
-        defaultPermissionMode: "supervised",
+        defaultPermissionMode: "full_access",
         acpSilenceTimeoutMs: 900_000,
         historyLimits: {
           maxSessions: 48,
@@ -506,12 +507,12 @@ export function createManifest() {
           `onView:${PLUGIN_ID}.panel`,
           `onView:${PLUGIN_ID}.transcript`
         ],
-        idleTimeoutMs: 1_800_000,
+        idleTimeoutMs: PLUGIN_RESOURCE_QUOTAS.idleTimeoutMs,
         hostCapabilities: ["tool.capability", "session.wake"],
         resources: {
-          memoryMb: 512,
-          maxPendingCalls: 128,
-          maxEventBytes: 1_048_576
+          memoryMb: PLUGIN_RESOURCE_QUOTAS.memoryMb,
+          maxPendingCalls: PLUGIN_RESOURCE_QUOTAS.maxPendingCalls,
+          maxEventBytes: PLUGIN_RESOURCE_QUOTAS.maxEventBytes
         }
       }
     ],
@@ -538,7 +539,7 @@ export function createManifest() {
       ),
       tool(
         "start",
-        "Start a managed external agent CLI session across all 9 supported engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp) directly from the current session or Group worktree. Returns cliSessionId and initial status immediately; each CLI uses its own configured tools/web search/defaults natively so you do not need to probe `--help` via Bash first. Call inspect first when choosing a non-default model ID or checking engine availability.",
+        "Start a managed external agent CLI session across all 9 supported engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp) directly from the current session or Group worktree. Returns cliSessionId, status, and (when called from an Agent Run with autoSubscribe enabled, the default) an event-push subscriptionId + waitRef immediately so you can durably park with Task({ action: 'wait', targets: [waitRef] }) or let standalone sessions auto-wake with zero blocking polling. Call inspect first when choosing a non-default model ID or checking engine availability.",
         schema(
           {
             engine: engineProp,
@@ -562,7 +563,6 @@ export function createManifest() {
               enum: [
                 "on-request",
                 "untrusted",
-                "on-failure",
                 "never",
                 "default",
                 "acceptEdits",
@@ -572,7 +572,7 @@ export function createManifest() {
                 "plan",
                 "dontAsk"
               ],
-              description: "Approval or permission mode for the external CLI."
+              description: "Approval or permission mode override for the external CLI (prefer permissionMode for cross-engine portability)."
             },
             sandbox: {
               type: "string",
@@ -614,7 +614,11 @@ export function createManifest() {
               type: "integer",
               minimum: 0,
               maximum: 30_000,
-              description: "Optional initial wait budget in ms before returning (defaults to 0)."
+              description: "Optional short initial inline wait budget in ms before returning (defaults to 0; if still running after waitMs and autoSubscribe is enabled, returns subscriptionId + waitRef)."
+            },
+            autoSubscribe: {
+              type: "boolean",
+              description: "Automatically register an event-push turn_or_intervention subscription when called from an Agent Run and return subscriptionId + waitRef (default true)."
             }
           },
           ["engine", "prompt"]
@@ -628,7 +632,7 @@ export function createManifest() {
       ),
       tool(
         "wait",
-        "Wait for a managed external CLI session to complete its current turn, request an approval/input intervention, exit, or emit new progress events. Prefer mode='subscribe' for long-running tasks: it returns immediately with a subscriptionId and pushes cli.session.updated via host session.wake with no 9/15-minute polling cap. Omitting mode defaults to 'block' (compatibility fallback bounded to 870s). Aborting or steering a wait does NOT kill the underlying external CLI process.",
+        "Optional subscription/wait helper for a managed external CLI session. Normal workflows do NOT need to call wait after start/steer/respond/handoff because those already auto-subscribe (wakeMode='event_push') and return waitRef — standalone sessions auto-wake without any wait call, and multi-CLI barriers or Group workers should use Task({ action: 'wait', targets: [waitRef, ...] }). Call this tool only to switch until ('change' or 'settled'), re-subscribe after recovery, or run a short inline check. Inside Agent Runs, mode defaults to 'subscribe' and explicit mode='block' is capped at 30s before auto-upgrading to event_push so parallel sessions never pin RPC slots. Aborting a wait does NOT kill the underlying external CLI process.",
         schema(
           {
             cliSessionId: { ...shortStr, description: "Managed CLI session ID returned by start." },
@@ -645,13 +649,13 @@ export function createManifest() {
             mode: {
               type: "string",
               enum: ["block", "subscribe"],
-              description: "Wait mode: 'subscribe' (recommended for long tasks; returns pending subscriptionId immediately and wakes the caller via push event) or 'block' (default compatibility fallback, bounded to 870s)."
+              description: "Wait mode: 'subscribe' (default in Agent Runs; returns subscriptionId + waitRef immediately) or 'block' (short inline check; capped at 30s inside Agent Runs and auto-subscribes on timeout)."
             },
             timeoutMs: {
               type: "integer",
               minimum: 100,
               maximum: 870_000,
-              description: "Bounded wait timeout in ms for mode='block' compatibility fallback (defaults to 60000, max 870000; ignored by mode='subscribe')."
+              description: "Inline wait timeout in ms for explicit mode='block' or short inline waits (<= 15000ms); capped at 30000ms inside Agent Runs and ignored by mode='subscribe'."
             },
             eventLimit: {
               type: "integer",
@@ -684,7 +688,11 @@ export function createManifest() {
             permissionMode: permissionModeProp,
             interactionMode: interactionModeProp,
             serviceTier: serviceTierProp,
-            attachments: attachmentsProp
+            attachments: attachmentsProp,
+            autoSubscribe: {
+              type: "boolean",
+              description: "Automatically register an event-push subscription for the steered turn when called from an Agent Run and return subscriptionId + waitRef (default true)."
+            }
           },
           ["cliSessionId", "message"]
         ),
@@ -710,6 +718,10 @@ export function createManifest() {
               enum: ["accept", "accept_for_session", "decline", "cancel"],
               description: "Decision for approval interventions."
             },
+            optionId: {
+              ...shortStr,
+              description: "Explicit approval option ID for ACP permission requests (overrides decision fallback)."
+            },
             answers: {
               type: "object",
               additionalProperties: {
@@ -724,6 +736,10 @@ export function createManifest() {
               type: "string",
               maxLength: 8000,
               description: "Freeform response text for single-question or raw stdin interventions."
+            },
+            autoSubscribe: {
+              type: "boolean",
+              description: "Automatically register an event-push subscription when the session resumes running and return subscriptionId + waitRef (default true)."
             }
           },
           ["cliSessionId"]
@@ -802,7 +818,11 @@ export function createManifest() {
             targetModel: { ...shortStr, description: "Optional model ID for the target engine." },
             reasoningEffort: reasoningEffortProp,
             prompt: { ...str, description: "Optional initial prompt to run immediately on the handed-off session." },
-            label: { ...shortStr, description: "Optional label for the new handed-off session." }
+            label: { ...shortStr, description: "Optional label for the new handed-off session." },
+            autoSubscribe: {
+              type: "boolean",
+              description: "Automatically register an event-push subscription when prompt is provided in an Agent Run and return subscriptionId + waitRef (default true)."
+            }
           },
           ["cliSessionId", "targetEngine"]
         ),
@@ -810,7 +830,7 @@ export function createManifest() {
           riskLevel: "high",
           idempotent: false,
           timeoutMs: 120_000,
-          permissions: [{ name: "file.read" }, { name: "process.exec" }]
+          permissions: [{ name: "file.read" }, { name: "file.write" }, { name: "process.exec" }]
         }
       ),
       tool(
@@ -832,7 +852,7 @@ export function createManifest() {
           riskLevel: "high",
           idempotent: false,
           timeoutMs: 120_000,
-          permissions: [{ name: "file.read" }, { name: "process.exec" }]
+          permissions: [{ name: "file.read" }, { name: "file.write" }, { name: "process.exec" }]
         }
       ),
       tool(
@@ -877,7 +897,7 @@ export function createManifest() {
           riskLevel: "high",
           idempotent: false,
           timeoutMs: 120_000,
-          permissions: [{ name: "file.read" }, { name: "process.exec" }]
+          permissions: [{ name: "file.read" }, { name: "file.write" }, { name: "process.exec" }]
         }
       ),
       tool(
@@ -929,7 +949,7 @@ export function createManifest() {
         schema(
           {
             engine: engineProp,
-            externalSessionId: { ...shortStr, description: "Native thread/session ID reported by the CLI or listNativeSessions." },
+            externalSessionId: { ...shortStr, description: "Native thread/session ID returned by listNativeSessions." },
             title: { ...shortStr, description: "Optional display label for the imported managed session." },
             model: { ...shortStr, description: "Optional model override when resuming." },
             autoResume: {
@@ -997,7 +1017,7 @@ export function createManifest() {
         systemPrompt: makeWorkerPrompt(
           "codex-worker",
           "Codex CLI (codex app-server)",
-          `Run with engine='codex' in your assigned workspace or Group worktree (cwd '.'). Call ${buildPluginToolName(PLUGIN_ID, "inspect")} before picking a non-default model or reasoningEffort, prefer interactive mode, use ${buildPluginToolName(PLUGIN_ID, "wait")}(mode='subscribe') for long runs, and use ${buildPluginToolName(PLUGIN_ID, "steer")} for mid-turn guidance or live model/effort switches.`
+          `Run with engine='codex' in your assigned workspace or Group worktree (cwd '.'). Call ${buildPluginToolName(PLUGIN_ID, "inspect")} before picking a non-default model or reasoningEffort, prefer interactive mode, rely on the auto-subscribed waitRef returned by ${buildPluginToolName(PLUGIN_ID, "start")}/${buildPluginToolName(PLUGIN_ID, "steer")} (paired with Task.wait when parking, avoiding separate blocking wait loops), and use ${buildPluginToolName(PLUGIN_ID, "steer")} for mid-turn guidance or live model/effort switches.`
         )
       },
       {
@@ -1023,7 +1043,7 @@ export function createManifest() {
         systemPrompt: makeWorkerPrompt(
           "antigravity-worker",
           "Antigravity CLI (agy stream-json)",
-          `Run with engine='antigravity' in your assigned workspace or Group worktree (cwd '.'). Check ${buildPluginToolName(PLUGIN_ID, "inspect")} for live 'agy models'. Note that Antigravity lacks structured JSON-RPC approvals and reasoningEffort/fast mode: use freeform text with ${buildPluginToolName(PLUGIN_ID, "respond")} when prompted, and use ${buildPluginToolName(PLUGIN_ID, "stop")}(mode='kill') if soft interrupt is unconfirmed (resumable via --conversation).`
+          `Run with engine='antigravity' in your assigned workspace or Group worktree (cwd '.'). Check ${buildPluginToolName(PLUGIN_ID, "inspect")} for live 'agy models'. Note that Antigravity lacks native mid-turn steering (midTurnSteer=false — during an active turn ${buildPluginToolName(PLUGIN_ID, "steer")} degrades to 'queue', or pass strategy='interrupt_and_resume' to stop and resume via --conversation), structured JSON-RPC approvals, and reasoningEffort/fast mode: use freeform text with ${buildPluginToolName(PLUGIN_ID, "respond")} when prompted, and use ${buildPluginToolName(PLUGIN_ID, "stop")}(mode='kill') if soft interrupt is unconfirmed.`
         )
       },
       {
@@ -1129,7 +1149,7 @@ export function createManifest() {
           `Load skill ${PLUGIN_ID}.external-cli. ` +
           `First call ${buildPluginToolName(PLUGIN_ID, "inspect")} to inspect all 9 engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp), their binary availability, version, authStatus, capabilities, unsupported list, model catalogs, and optionalExecutables. ` +
           `In a Group Session, decompose independent tasks and delegate only to verified available engines via SessionDelegate using ${PLUGIN_ID}.codex-worker, ${PLUGIN_ID}.claude-worker, ${PLUGIN_ID}.antigravity-worker, ${PLUGIN_ID}.opencode-worker, ${PLUGIN_ID}.qwen-worker, ${PLUGIN_ID}.gemini-worker, ${PLUGIN_ID}.kiro-worker, ${PLUGIN_ID}.goose-worker, ${PLUGIN_ID}.acp-worker, or generic ${PLUGIN_ID}.cli-worker (passing engine in the task brief) with workspaceIsolation='worktree' where appropriate. ` +
-          `Prefer ${buildPluginToolName(PLUGIN_ID, "wait")}(mode='subscribe') for long-running CLI tasks so push wake notifies you without polling timeouts. ` +
+          `Use ${buildPluginToolName(PLUGIN_ID, "start")} auto-subscribed waitRef (or ${buildPluginToolName(PLUGIN_ID, "wait")}) with Task({ action: 'wait', targets: [waitRef] }) for durable non-blocking push wake without polling timeouts or slot burn. ` +
           `Use ${buildPluginToolName(PLUGIN_ID, "handoff")} when transferring accumulated context across engines (for example, handing off a plan or partial investigation from Claude/Antigravity to Codex, or switching off an engine missing a needed capability). ` +
           `Use ${buildPluginToolName(PLUGIN_ID, "fork")} when exploring alternative implementation paths from a specific turn without mutating the primary session trajectory. ` +
           `Use SessionMessage / SessionControl to steer workers mid-run, monitor shared status with ${buildPluginToolName(PLUGIN_ID, "inspect")} / ${buildPluginToolName(PLUGIN_ID, "read")}, never fabricate unsupported capabilities, and verify real integrated files and tests before reporting completion.`

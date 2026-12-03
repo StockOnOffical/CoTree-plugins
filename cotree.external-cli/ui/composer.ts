@@ -162,7 +162,11 @@ export class ProComposerController {
     void this.view.storage.delete(`draft:${sessionId}`).catch(() => undefined);
   }
 
-  renderQueueDock(queue: CliQueuedMessage[], paused: boolean): void {
+  renderQueueDock(
+    queue: CliQueuedMessage[],
+    paused: boolean,
+    options?: { promoteLabel?: string; promoteTitle?: string }
+  ): void {
     const dock = this.elements.queueDock;
     if (queue.length === 0 && !paused) {
       dock.hidden = true;
@@ -171,6 +175,9 @@ export class ProComposerController {
     }
     dock.hidden = false;
     dock.replaceChildren();
+
+    const promoteLabel = options?.promoteLabel ?? "立即发";
+    const promoteTitle = options?.promoteTitle ?? "立即发送 (Ctrl+Shift+Enter)";
 
     const header = document.createElement("div");
     header.className = "cli-row cli-between queue-dock-head";
@@ -209,8 +216,8 @@ export class ProComposerController {
       const sendNowBtn = document.createElement("button");
       sendNowBtn.type = "button";
       sendNowBtn.className = "cli-mini-btn";
-      sendNowBtn.title = "立即发送 (Ctrl+Shift+Enter)";
-      setIconAndText(sendNowBtn, "cornerUpRight", "立即发", 12);
+      sendNowBtn.title = promoteTitle;
+      setIconAndText(sendNowBtn, "cornerUpRight", promoteLabel, 12);
       sendNowBtn.addEventListener("click", () => void this.callbacks.onQueuePromote(item.id));
 
       const editBtn = document.createElement("button");

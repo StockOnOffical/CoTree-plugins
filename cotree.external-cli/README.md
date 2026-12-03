@@ -1,6 +1,37 @@
-# 外部 Agent CLI 管理器 (`cotree.external-cli` v0.8.0)
+# 外部 Agent CLI 管理器 (`cotree.external-cli` v0.8.5)
 
 以非入侵 CoTree 核心的方式，通过 CoTree Plugin SDK (`manifestVersion: 4`, Service Runtime + `workspaceScope: "control"` + `outputPolicy: "rolling"` + `processEnvironmentInherit` + `session.wake`) 统一托管全部 9 个外部 Agent CLI（**Codex CLI**、**Claude Code CLI**、**Antigravity CLI (`agy`)**、**Gemini CLI**、**OpenCode**、**Qwen Code**、**Kiro CLI**、**Goose**、**自定义 ACP**）及白名单内可选本地 CLI（`aider`/`cline`/`cursor-agent`/`copilot`/`amp`/`droid`）的完整生命周期，并提供**双视图可视化控制面**（右侧 Sidecar 态势栏 + 主画布全屏 Transcript 会话详情页）。
+
+## v0.8.5 变更说明（自 v0.8.4 升级）
+
+1. **彻底根治外部 CLI 流式中间输出重复渲染（全引擎适用）**：
+   - 修复 `getOrCreateBlock` 与 `projectBlockForWire` 向 `pendingDeltas` 传入可变 `block` 引用导致首 45ms 内发出 `block.upsert(已含前缀)` + `block.append(同一前缀)` 重复拼接前缀的问题；所有 `block.upsert` 改为不可变快照并在同窗口内折叠后续 `block.append`。
+   - 修复 `pushDelta` 在 `coalescePendingDelta` 与 `recordRecentDelta` 间共享可变 `delta` 对象导致第二片被拼接两次（如 `boundaity`）的问题，并将增量重放日志改为提交时不可变追加写（绝不改写已分发条目）。
+   - 为 Transcript 增量流引入独立严格单调游标 `deltaSeq` / `latestDeltaSeq` / `afterDeltaSeq`（与时间线 `event.seq` 解耦）；`view.transcript` 读前自动 flush 缓冲增量，主画布与 Sidecar 双视图按 `selectApplicableDeltas` 严格幂等去重并在断层时自动对账，彻底消除切换焦点/标签/热缓存回切重复追加同一段回复的问题。
+   - 新增 `reasoning_message` 协议动作，修复 Codex 与 Claude 在流式思考结束后完成帧误发 `reasoning_delta` 导致思考块重复两遍的问题。
+
+## v0.8.4 变更说明（自 v0.8.3 升级）
+
+1. **Codex CLI 0.170+ `approvalPolicy` 兼容与参数校验修复**：
+   - 将 `permissionMode: "accept_edits"` 映射为 Codex 0.170+ 合法的 `{ approvalPolicy: "on-request", sandbox: "workspace-write" }`（`codex-cli 0.170.0` 已移除旧 `"on-failure"` 枚举）；移除 manifest `approvalPolicy` 中的废弃值并在运行时归一化遗留 `"on-failure"` → `"on-request"`。
+   - 明确 `permissionMode` 描述（非交互/无头引擎如 `antigravity` 在受限模式下会自动拒绝 shell 命令，需按需指定 `full_access`）。
+2. **派发前确定性失败归因与订阅生命周期对齐**：
+   - `handleStart`/`handleRespond`/`handleStop` 及 `launchEngineProcess` 在真正派发到外部引擎进程/协议前发生的失败统一抛出 `ExternalCliPreDispatchError`（`execution: "not_started", executionSettled: true`），避免把参数/握手失败误标为 `state: "unknown"` 未结算副作用而永久阻断会话持久休眠。
+   - 唤醒载荷显式携带 `subscriptionClosed` 与 `cliSessionSettled`，与宿主侧订阅清理及 `Task.list` 终态视图对齐。
+   - `start(waitMs > 0)` 初始短等待结束后若会话仍在健康运行，返回 `reason: "running", initialWaitElapsed: true`（不再误报 `reason: "timeout"`）。
+
+## v0.8.3 变更说明（自 v0.8.2 升级）
+
+1. **高并发流式事件合并、字节硬预算与防 `PLUGIN_SERVICE_EVENT_LIMIT` 根治**：
+   - `pushDelta` 对同块 `block.upsert`/`block.append`/`block.status` 及 `turn.upsert`/`session.status`/`queue.set`/`interventions.set`/`checkpoint.updated` 全量覆盖合并；`appendBlockText` 越过 `WIRE_BLOCK_OMIT_THRESHOLD`（8 KiB）后节流重型块刷新（500 ms）并切分超大单块。
+   - 全部 `events.emit` 统一经 `safeEmitEvent` 与拆批 `flushSessionEmit` 约束在 `<= 256 KiB`（远低于 `maxEventBytes: 2 MiB`），`session.wake` 严格约束在 `<= 48 KiB`，多会话（12+）同时高突发刷屏不触发事件超限雪崩。
+   - 为 `blockFullText` 增加单会话（4 MiB）与全局（48 MiB）LRU 上限、为 `recentDeltas` 增加字节上限（512 KiB）、移除 `CodexSharedHost.stderrLineBuffer` 无界增长、按活跃会话数自适应合并/落盘间隔，并将服务配额提升至 `memoryMb: 1024` / `maxPendingCalls: 512` / `maxEventBytes: 2 MiB` / `storage: 32 MiB`。
+2. **免 `wait` / 轻量等待体验优化**：
+   - `start` / `steer` / `respond` 与带 `prompt` 的 `handoff` 默认自动订阅并附带 `wakeGuidance`；`read` 回显当前调用方的 `activeSubscriptions`；`wait` 对已落盘历史会话返回已结算快照（不再误报 not found）；Agent Run 内显式 `wait(mode="block")` 上限收束至 30 s 并在超时后自动升级为 `event_push` 订阅，避免多会话长期占用 RPC 槽位。
+
+## v0.8.1 变更说明（自 v0.8.0 升级）
+
+1. **派发前确定性拒绝归因修复（`ExternalCliPreDispatchError`）**：对尚未启动外部进程或未发送输入的派发前拒绝（如 `oneshot` 引擎不支持运行中 `steer`、未知/失效会话参数校验等）显式附带 `{ execution: "not_started", executionSettled: true }`，避免 Group Session 中将派发前校验失败误标为 `unknown` 未结算副作用而级联中止同组子任务。
 
 ## v0.8.0 变更说明（自 v0.7.5 升级）
 
@@ -22,8 +53,8 @@
    - 不支持 `midTurnSteer` 的引擎（`gemini`/`opencode`/`qwen`/`goose`/`acp`）：运行中调用 `steer` 自动降级为 `queue` 并返回 `effectiveStrategy` + `degradedReason`。
    - `reasoningEffort` / `serviceTier="fast"` / `interactionMode="plan"` / `attachments`：支持的引擎（如 `opencode`/`acp` 的 `reasoningEffort`）真实映射，不支持的引擎显式返回 `unsupported: true` + `unsupportedOptions`。
    - `undoTurn` 对非原生回滚引擎明确走 CoTree 隐藏 Git 检查点并标注 `rollbackStrategy`，在主工作区外强制保留 `forceRevertFiles` 护栏。
-5. **Manifest `settings` 显式配置（安全默认值不放宽）**：
-   - 声明 `user`/`workspace` 双作用域 `settings`：`allowedWorkspaceRoots`（默认空）、`extraEnvAllowlist`（默认空，仅宿主直接继承，值不进入插件 JS 与日志）、`defaultPermissionMode`（默认 `supervised`）、`acpSilenceTimeoutMs`（默认 900_000，范围 60_000..3_600_000）、`historyLimits`（默认 48/64，上限 500/500）、`acpCommandOverride`、`customCliAllowlist`。
+5. **Manifest `settings` 显式配置**：
+   - 声明 `user`/`workspace` 双作用域 `settings`：`allowedWorkspaceRoots`（默认空）、`extraEnvAllowlist`（默认空，仅宿主直接继承，值不进入插件 JS 与日志）、`defaultPermissionMode`（默认 `full_access`，可在插件设置或单会话中切回 `supervised`/`accept_edits`/`auto`）、`acpSilenceTimeoutMs`（默认 900_000，范围 60_000..3_600_000）、`historyLimits`（默认 48/64，上限 500/500）、`acpCommandOverride`、`customCliAllowlist`。
 6. **Worker 模板与编排补齐（4 → 11 个内置 Agent）**：
    - 新增 `opencode-worker`、`qwen-worker`、`gemini-worker`、`kiro-worker`、`goose-worker`、`acp-worker` 与通用 `cli-worker`，更新 `coordinator` 覆盖全部 9 个引擎并说明 `handoff` / `fork` 与 `wait(mode="subscribe")` 用法。
 
@@ -43,7 +74,7 @@
 
 ## Agent 工具列表（14 个）
 
-`inspect`、`start`、`wait`、`steer`、`respond`、`stop`、`read`、`handoff`、`fork`、`compact`、`undoTurn`、`queue`、`listNativeSessions`、`importNative`
+`inspect`、`start`、`wait`、`steer`、`respond`、`stop`、`read`、`handoff`、`fork`、`compact`、`undoTurn`、`queue`、`listNativeSessions`、`importNative`。
 
 ## 视图控制面
 

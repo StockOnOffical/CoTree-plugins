@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "cotree.external-cli";
-export const PLUGIN_VERSION = "0.8.0";
+export const PLUGIN_VERSION = "0.8.5";
 export const SERVICE_ID = "cli-runner";
 
 export type CliEngine =
@@ -290,6 +290,7 @@ export type CliRailSessionSummary = Omit<CliSessionSummary, "lastAssistantText">
 
 export type CliSessionTranscript = {
   summary: CliSessionSummary;
+  latestDeltaSeq?: number;
   turns: CliTranscriptTurn[];
   hasOlderTurns?: boolean;
   oldestTurnIndex?: number;
@@ -301,7 +302,7 @@ export type CliSessionTranscript = {
   };
 };
 
-export type CliTranscriptDelta =
+export type CliTranscriptDeltaPayload =
   | { kind: "turn.upsert"; turn: CliTranscriptTurn; clientMsgId?: string }
   | { kind: "block.upsert"; turnIndex: number; block: CliTranscriptBlock }
   | { kind: "block.append"; turnIndex: number; blockId: string; delta: string; updatedAt: string }
@@ -318,6 +319,8 @@ export type CliTranscriptDelta =
   | { kind: "interventions.set"; items: CliPendingIntervention[] }
   | { kind: "checkpoint.updated"; turnIndex: number; checkpoint: CliTurnCheckpoint }
   | { kind: "session.status"; summary: CliRailSessionSummary };
+
+export type CliTranscriptDelta = CliTranscriptDeltaPayload & { deltaSeq?: number };
 
 export type CliPersistedSessionRecord = {
   cliSessionId: string;
@@ -433,7 +436,7 @@ export const ENGINE_CAPABILITIES: Record<CliEngine, CliProviderCapabilityDescrip
     displayName: "Antigravity CLI",
     transport: "antigravity_ndjson",
     multiThreadPerProcess: false,
-    midTurnSteer: true,
+    midTurnSteer: false,
     softInterrupt: false,
     structuredApprovals: false,
     resume: true,
@@ -871,8 +874,26 @@ export function mapApprovalPolicyToPermissionMode(policy?: string): CliPermissio
   }
 }
 
+export function normalizeCodexApprovalPolicy(
+  raw: string | undefined
+): "untrusted" | "on-request" | "never" | undefined {
+  if (!raw) return undefined;
+  switch (raw) {
+    case "never":
+    case "on-request":
+    case "untrusted":
+      return raw;
+    // Codex CLI 0.170+ removed the deprecated `on-failure` variant from AskForApproval;
+    // map legacy callers/preferences safely to `on-request` inside workspace-write sandbox.
+    case "on-failure":
+      return "on-request";
+    default:
+      return undefined;
+  }
+}
+
 export function mapPermissionModeToCodexPolicy(mode: CliPermissionMode): {
-  approvalPolicy: string;
+  approvalPolicy: "untrusted" | "on-request" | "never";
   approvalsReviewer?: "user" | "auto_review";
   sandbox: string;
 } {
@@ -882,7 +903,7 @@ export function mapPermissionModeToCodexPolicy(mode: CliPermissionMode): {
     case "auto":
       return { approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandbox: "workspace-write" };
     case "accept_edits":
-      return { approvalPolicy: "on-failure", sandbox: "workspace-write" };
+      return { approvalPolicy: "on-request", sandbox: "workspace-write" };
     case "supervised":
     default:
       return { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write" };
@@ -930,7 +951,7 @@ export type ExternalCliRuntimeSettings = {
 export const DEFAULT_EXTERNAL_CLI_SETTINGS: ExternalCliRuntimeSettings = {
   allowedWorkspaceRoots: [],
   extraEnvAllowlist: [],
-  defaultPermissionMode: "supervised",
+  defaultPermissionMode: "full_access",
   acpSilenceTimeoutMs: 900_000,
   historyLimits: {
     maxSessions: 48,
@@ -941,15 +962,15 @@ export const DEFAULT_EXTERNAL_CLI_SETTINGS: ExternalCliRuntimeSettings = {
 };
 
 export const PLUGIN_RESOURCE_QUOTAS = {
-  memoryMb: 512,
+  memoryMb: 1_024,
   maxCapabilityRequests: 512,
   maxConcurrentCapabilities: 16,
   maxCapabilityOutputBytes: 8_388_608,
   maxStdoutBytes: 8_388_608,
-  maxStorageBytes: 16_777_216,
-  maxPendingCalls: 128,
+  maxStorageBytes: 33_554_432,
+  maxPendingCalls: 512,
   idleTimeoutMs: 1_800_000,
-  maxEventBytes: 1_048_576
+  maxEventBytes: 2_097_152
 } as const;
 
 export function parseExternalCliSettings(raw: unknown): ExternalCliRuntimeSettings {
@@ -1275,4 +1296,35 @@ export function formatWorkspaceLabel(workspacePath?: string): string {
   const trimmed = workspacePath.replace(/[\\/]+$/, "");
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || trimmed;
+}
+
+export type DeltaSequenceSelection = {
+  /** Deltas strictly newer than appliedDeltaSeq and contiguous with it. */
+  toApply: CliTranscriptDelta[];
+  /** Next appliedDeltaSeq after applying `toApply`. */
+  nextAppliedDeltaSeq: number;
+  /** True when an incoming sequenced delta skipped ahead of appliedDeltaSeq + 1 and needs catch-up. */
+  gapDetected: boolean;
+};
+
+export function selectApplicableDeltas(
+  deltas: readonly CliTranscriptDelta[],
+  appliedDeltaSeq: number
+): DeltaSequenceSelection {
+  const toApply: CliTranscriptDelta[] = [];
+  let cursor = Number.isFinite(appliedDeltaSeq) && appliedDeltaSeq >= 0 ? Math.floor(appliedDeltaSeq) : 0;
+  for (const delta of deltas) {
+    const seq = typeof delta.deltaSeq === "number" && Number.isFinite(delta.deltaSeq) ? delta.deltaSeq : undefined;
+    if (seq !== undefined) {
+      if (seq <= cursor) {
+        continue;
+      }
+      if (seq > cursor + 1) {
+        return { toApply, nextAppliedDeltaSeq: cursor, gapDetected: true };
+      }
+      cursor = seq;
+    }
+    toApply.push(delta);
+  }
+  return { toApply, nextAppliedDeltaSeq: cursor, gapDetected: false };
 }

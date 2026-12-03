@@ -1,21 +1,22 @@
 ---
 name: cotree.external-cli.external-cli
-description: 直接托管并控制全部 9 个外部 Agent CLI（Codex、Claude Code、Antigravity / agy、Gemini、OpenCode、Qwen Code、Kiro、Goose、自定义 ACP）的完整生命周期：支持事件驱动持续监听（wait mode='subscribe' + session.wake，无 9 分钟轮询上限）、运行中插话、队列调度、审批干预、跨引擎无损交接、分支、压缩、检查点撤回、原生会话导入与 Group worktree 并行委派。
+description: 直接托管并控制全部 9 个外部 Agent CLI（Codex、Claude Code、Antigravity / agy、Gemini、OpenCode、Qwen Code、Kiro、Goose、自定义 ACP）的完整生命周期：默认事件驱动自动订阅（start/steer/respond 自动返回 waitRef，配合 Task.wait 持久休眠释放槽位并由 session.wake 自动唤醒，无 9 分钟轮询上限）、运行中插话、队列调度、审批干预、跨引擎无损交接、分支、压缩、检查点撤回、原生会话导入与 Group worktree 并行委派。
 ---
 
-# 外部 Agent CLI 托管使用指南 (v0.8.0)
+# 外部 Agent CLI 托管使用指南 (v0.8.5)
 
-本插件把外部 Agent CLI 托管在 CoTree 的 `cli-runner` 控制面 Service 与 `ManagedProcessManager` 之下，所有受管会话都会通过增量协议实时同步到 Desktop 右侧「外部 CLI 侧栏」与主画布「外部 CLI 会话详情」双视图中。
+本插件把外部 Agent CLI 托管在 CoTree 的 `cli-runner` 控制面 Service 与 `ManagedProcessManager` 之下，所有受管会话都会通过合并、限字节的增量协议实时同步到 Desktop 右侧「外部 CLI 侧栏」与主画布「外部 CLI 会话详情」双视图中。
 
 ## 调用原则（单会话直调 vs 并行派发）
 
 - **普通单会话：主会话直接调用插件工具，不要多套一层 `*-worker` 子 Agent**：
   - 通过 `ToolSearch` 加载所需工具后即可直接启动并控制任意受管外部 CLI。
   - **不要**在调用 `PluginCoTreeExternalCliStart` 前先用 `Bash` 跑 `--version` / `--help` 试探参数；需要查看本机已装引擎、路径、版本、鉴权状态 (`authStatus`)、能力表 (`capabilities` / `unsupported`) 或模型目录时，直接调用 `PluginCoTreeExternalCliInspect`。
-- **长任务持续监听（推荐）**：
-  - 调用 `PluginCoTreeExternalCliWait({ cliSessionId, until: "turn_or_intervention", mode: "subscribe" })` 会立即返回 `{ pending: true, subscriptionId }`；不要用短超时循环轮询！
-  - 当外部 CLI 完成轮次、请求审批干预或退出时，Service 主动推送 `cli.session.updated` 并经宿主 `session.wake` 自动唤醒当前 Run/Session，不受 9/10/15 分钟工具超时限制，中间无额外模型轮次。
-  - 省略 `mode` 默认走 `mode: "block"`（兼容降级，上限 870 秒，仅适合短任务或兼容旧调用方）。
+- **免 `wait` 事件推送与按需持久休眠（默认推荐）**：
+  - `PluginCoTreeExternalCliStart`、`Steer`、`Respond` 与带 `prompt` 的 `Handoff` 在 Agent Run 中均默认开启 `autoSubscribe: true`，会立即返回 `{ cliSessionId, subscriptionId, waitRef, taskRef, wakeMode: "event_push" }`。
+  - **普通独立会话通常无需调用 `PluginCoTreeExternalCliWait`（甚至无需 `Task.wait`）**：启动后可以直接继续其他工作或结束当前回合，外部 CLI 完成轮次、请求审批干预，或插件服务异常中断时，宿主都会通过事件自动唤醒会话（多目标并发完成时自动微批合并）。
+  - **Group Worker / 多 CLI 汇聚屏障（Barrier）**：需要等待多个并行 CLI 全部完成后再一次性汇总，或在 Group 分工中等待外部 CLI 而不提前提交半成品报告时，直接把返回的 `waitRef` 传给 `Task({ action: "wait", targets: [ref1, ref2, ...], mode: "all" })` 进入持久休眠（`yielded`），立即释放执行槽位；出现审批/失败/服务故障会自动提前唤醒。
+  - **`PluginCoTreeExternalCliWait` 仅作可选补充**：仅在需要切换监听条件（`until: "change" | "settled"`）或故障后重新订阅时调用。在 Agent Run 中省略 `mode` 默认走 `mode: "subscribe"`；即使显式传入 `mode: "block"`，也会在 30s 上限处自动降级为 `event_push` 订阅并返回 `waitRef`，防止多会话并发占满 RPC 与执行槽位。
 - **多任务并行 / 隔离 worktree / Group Session**：
   - 当需要将多个独立子任务并行分发到不同 worktree 时，可派发 `cotree.external-cli.coordinator` 或对应引擎 Worker：`codex-worker`、`claude-worker`、`antigravity-worker`、`opencode-worker`、`qwen-worker`、`gemini-worker`、`kiro-worker`、`goose-worker`、`acp-worker` 以及通用 `cli-worker`（通过任务 brief 指定 `engine`）。
 
@@ -36,8 +37,8 @@ description: 直接托管并控制全部 9 个外部 Agent CLI（Codex、Claude 
 ## 全部 14 个 Agent 工具清单
 
 1. `PluginCoTreeExternalCliInspect`：查看全部 9 引擎及可选 CLI 可用性、`command`/`resolvedPath`/`version`、`authStatus`（`ok`/`missing`/`unverified` + 修复命令）、`capabilities`、`unsupported` 列表、模型目录、`resourceQuotas`、`effectiveSettings` 与托管会话。
-2. `PluginCoTreeExternalCliStart`：启动受管 CLI 会话。支持 `engine`、`prompt`、`cwd`、`mode`、`model`、`reasoningEffort`、`permissionMode`、`interactionMode`、`serviceTier`、`approvalPolicy`、`sandbox`、`resumeSessionId`、`label`、`attachments`（最多 12 个）、`command`/`args`/`env`（`acp` 命令模式）、`extraArgs`、`waitMs`。
-3. `PluginCoTreeExternalCliWait`：等待会话事件；长任务优先 `mode: "subscribe"`（事件驱动 push 唤醒），兼容默认 `mode: "block"`（上限 870s）。
+2. `PluginCoTreeExternalCliStart`：启动受管 CLI 会话。支持 `engine`、`prompt`、`cwd`、`mode`、`model`、`reasoningEffort`、`permissionMode`（默认 `full_access` 完全访问权限，可显式改为 `supervised`/`accept_edits`/`auto`）、`interactionMode`、`serviceTier`、`approvalPolicy`、`sandbox`、`resumeSessionId`、`label`、`attachments`（最多 12 个）、`command`/`args`/`env`（`acp` 命令模式）、`extraArgs`、`waitMs`。
+3. `PluginCoTreeExternalCliWait`（可选）：仅在需要切换 `until`（`change`/`settled`）或故障恢复后重订阅时调用；常规 `Start`/`Steer`/`Respond`/`Handoff` 已默认自动订阅，无需额外调用。Agent Run 中默认 `mode: "subscribe"`，显式 `mode: "block"` 上限 30s 后自动升级为事件推送。
 4. `PluginCoTreeExternalCliSteer`：向会话发送插话或续聊指令，支持 `strategy`（`auto`/`in_turn`/`next_turn`/`interrupt_and_resume`/`queue`）、`attachments` 与在线参数切换；不支持 `midTurnSteer` 的引擎自动降级为 `queue` 并返回 `effectiveStrategy` + `degradedReason`。
 5. `PluginCoTreeExternalCliRespond`：回应 `needs_intervention` 的审批请求、ACP 权限选项或结构化提问；不支持结构化审批的引擎（如 `antigravity`）会显式返回 `unsupported` 并提示使用 `text` 模式。
 6. `PluginCoTreeExternalCliStop`：`mode: "interrupt"` 软中断当前轮次；`mode: "kill"` 终止进程并清理全部订阅。

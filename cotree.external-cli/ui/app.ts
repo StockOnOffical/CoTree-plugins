@@ -4,6 +4,7 @@ import "@cotree/plugin-sdk/theme.css";
 import "./style.css";
 import {
   ALL_CLI_ENGINES,
+  ENGINE_CAPABILITIES,
   PLUGIN_ID,
   PRIMARY_CLI_ENGINES,
   SERVICE_ID,
@@ -11,6 +12,7 @@ import {
   formatWorkspaceLabel,
   isAgentOwnedSession,
   isTerminalCliStatus,
+  selectApplicableDeltas,
   type CliEngine,
   type CliEnginePreference,
   type CliFollowUpMode,
@@ -62,6 +64,9 @@ type InspectResult = {
   controlWorkspace?: string;
   engines: EnginesInspectMap;
   enginePreferences?: Partial<Record<CliEngine, CliEnginePreference>>;
+  effectiveSettings?: {
+    defaultPermissionMode?: CliPermissionMode;
+  };
   sessions: CliSessionSummary[];
   focusedCliSessionId?: string | null;
   focusedByRequest?: boolean;
@@ -72,10 +77,12 @@ type TranscriptResponse = {
   focusedCliSessionId?: string | null;
   engines?: EnginesInspectMap;
   enginePreferences?: Partial<Record<CliEngine, CliEnginePreference>>;
+  defaultPermissionMode?: CliPermissionMode;
   sessions?: CliSessionSummary[];
   transcript?: CliSessionTranscript | null;
   incremental?: boolean;
   latestSeq?: number;
+  latestDeltaSeq?: number;
   summary?: CliSessionSummary;
   deltas?: CliTranscriptDelta[];
 };
@@ -114,6 +121,7 @@ const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElem
 let sessions: CliSessionSummary[] = [];
 let enginesMap: EnginesInspectMap = {};
 let enginePreferences: Partial<Record<CliEngine, CliEnginePreference>> = {};
+let defaultPermissionMode: CliPermissionMode = "full_access";
 let filterMode: FilterMode = "all";
 const openSteerIds = new Set<string>();
 const cardNodes = new Map<string, CardHandle>();
@@ -128,6 +136,7 @@ let initialInspectHandled = false;
 let activePage: SidecarPage = "list";
 let detailSessionId: string | undefined;
 let detailTranscript: CliSessionTranscript | null = null;
+let detailAppliedDeltaSeq = 0;
 let detailViewMode: "readable" | "raw" = "readable";
 let detailFollowUpMode: CliFollowUpMode = "queue";
 let detailComposerTouchedId: string | undefined;
@@ -372,6 +381,10 @@ function syncStartModelPicker(options: { preserveCurrentSelection?: boolean } = 
     ...(currentModel ? { selectedModel: currentModel } : {})
   });
   populateEffortSelect(effortSelect, effortWrap, catalog, resolveSelectedModel(selectEl, customEl), currentEffort);
+  if (!options.preserveCurrentSelection) {
+    el<HTMLSelectElement>("start-permission").value =
+      enginePreferences[engine]?.permissionMode ?? defaultPermissionMode;
+  }
   el("start-model-hint").textContent = formatCatalogHint(catalog);
 }
 
@@ -587,13 +600,19 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
     if (!msg) return;
     sendBtn.disabled = true;
     try {
-      await view.services.call(SERVICE_ID, "view.steer", {
+      const res = (await view.services.call(SERVICE_ID, "view.steer", {
         cliSessionId: session.cliSessionId,
         message: msg,
         strategy: "auto"
-      });
+      })) as unknown as { queued?: boolean; degradedReason?: string };
       steerInput.value = "";
-      setNotice(`已发送给 ${session.label ?? session.cliSessionId}`);
+      setNotice(
+        res.queued
+          ? res.degradedReason
+            ? `${session.label ?? session.cliSessionId} 正在运行且不支持轮内插话，已加入等待队列`
+            : `已加入 ${session.label ?? session.cliSessionId} 发送队列`
+          : `已发送给 ${session.label ?? session.cliSessionId}`
+      );
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -858,7 +877,7 @@ function syncDetailComposerPillLabels(): void {
   el("detail-effort-label").textContent = effortOpt?.textContent ?? "默认";
 
   const permSel = el<HTMLSelectElement>("detail-permission");
-  const perm = (permSel.value as CliPermissionMode) || "supervised";
+  const perm = (permSel.value as CliPermissionMode) || defaultPermissionMode;
   el("detail-perm-label").textContent = permissionModeDisplay(perm).short;
   el("detail-perm-icon").replaceChildren(createUiIcon(permissionModeDisplay(perm).icon, 13));
 }
@@ -889,7 +908,9 @@ function syncDetailPrimaryAction(): void {
   const hint = el("detail-composer-hint");
   if (!summary) return;
 
-  const isRunning = summary.status === "running" || summary.status === "starting";
+  const isRunning = summary.status === "running" || summary.status === "starting" || summary.status === "needs_intervention";
+  const supportsNativeSteer = ENGINE_CAPABILITIES[summary.engine].midTurnSteer;
+  const steerWord = supportsNativeSteer ? "插话" : "打断插话";
   const hasText = el<HTMLTextAreaElement>("detail-input").value.trim().length > 0;
 
   if (isRunning && !hasText) {
@@ -899,7 +920,9 @@ function syncDetailPrimaryAction(): void {
     sendBtn.setAttribute("aria-label", "停止当前生成");
     setOnlyIcon(sendBtn, "square", 11);
     sideStopBtn.hidden = true;
-    hint.textContent = "运行中 · 输入可排队或插话";
+    hint.textContent = supportsNativeSteer
+      ? "运行中 · 输入可排队或插话"
+      : `运行中 · ${engineDisplayName(summary.engine)} 支持排队或打断续聊`;
   } else {
     sendBtn.className = "composer-send-circle";
     sendBtn.dataset.action = "send";
@@ -907,10 +930,17 @@ function syncDetailPrimaryAction(): void {
     if (isRunning) {
       const icon: UiIconName = detailFollowUpMode === "queue" ? "listPlus" : "cornerUpRight";
       setOnlyIcon(sendBtn, icon, 14);
-      sendBtn.title = detailFollowUpMode === "queue" ? "加入发送队列 (Enter)" : "运行中直接插话 (Enter)";
+      sendBtn.title =
+        detailFollowUpMode === "queue"
+          ? "加入发送队列 (Enter)"
+          : supportsNativeSteer
+            ? "运行中直接插话 (Enter)"
+            : "打断当前轮次并续聊发送 (Enter)";
       sendBtn.setAttribute("aria-label", sendBtn.title);
       hint.textContent =
-        detailFollowUpMode === "queue" ? "Enter 排队 · Ctrl+Enter 插话" : "Enter 插话 · Ctrl+Enter 排队";
+        detailFollowUpMode === "queue"
+          ? `Enter 排队 · Ctrl+Enter ${steerWord}`
+          : `Enter ${steerWord} · Ctrl+Enter 排队`;
     } else {
       setOnlyIcon(sendBtn, "arrowUp", 15);
       const settled = summary.executionSettled || isTerminalCliStatus(summary.status);
@@ -969,17 +999,24 @@ function syncDetailHeader(summary: CliSessionSummary): void {
   el<HTMLButtonElement>("detail-interrupt").disabled = settled;
   el<HTMLButtonElement>("detail-kill").disabled = settled;
 
-  el<HTMLSelectElement>("detail-permission").value = summary.permissionMode ?? "supervised";
+  el<HTMLSelectElement>("detail-permission").value = summary.permissionMode ?? defaultPermissionMode;
   syncDetailComposerPillLabels();
 
   el<HTMLButtonElement>("detail-plan-toggle").classList.toggle("active", summary.interactionMode === "plan");
   const followBtn = el<HTMLButtonElement>("detail-followup-mode");
+  const supportsNativeSteer = ENGINE_CAPABILITIES[summary.engine].midTurnSteer;
   setIconAndText(
     followBtn,
     detailFollowUpMode === "queue" ? "listPlus" : "cornerUpRight",
-    detailFollowUpMode === "queue" ? "排队" : "插话",
+    detailFollowUpMode === "queue" ? "排队" : supportsNativeSteer ? "插话" : "打断插话",
     12
   );
+  followBtn.title =
+    detailFollowUpMode === "queue"
+      ? "当前为排队模式：运行中发送的消息将在本轮结束后自动发送（点击切换）"
+      : supportsNativeSteer
+        ? "当前为插话模式：运行中直接向当前轮次注入消息（点击切换为排队）"
+        : `${engineDisplayName(summary.engine)} 不支持轮内注入，发送时将停止当前轮次并通过续聊发送（点击切换为排队）`;
   followBtn.classList.toggle("active", detailFollowUpMode === "steer");
 
   syncDetailPrimaryAction();
@@ -1050,12 +1087,33 @@ function renderDetailQueueDock(queue: CliQueuedMessage[], paused: boolean): void
     const sendNowBtn = document.createElement("button");
     sendNowBtn.type = "button";
     sendNowBtn.className = "cli-mini-btn accent";
-    sendNowBtn.textContent = "立即发";
+    const summary = detailTranscript?.summary;
+    const willInterrupt = Boolean(
+      summary &&
+        (summary.status === "running" || summary.status === "needs_intervention" || summary.status === "starting") &&
+        !ENGINE_CAPABILITIES[summary.engine].midTurnSteer
+    );
+    sendNowBtn.textContent = willInterrupt ? "打断发送" : "立即发";
+    sendNowBtn.title = willInterrupt
+      ? "停止当前轮次并立即通过续聊发送此消息"
+      : "立即向当前会话发送此消息";
     sendNowBtn.addEventListener("click", () => {
       if (!detailSessionId) return;
+      sendNowBtn.disabled = true;
       void view.services
-        .call(SERVICE_ID, "view.queue", { cliSessionId: detailSessionId, action: "promote", queueId: item.id })
-        .catch((err) => setDetailNotice(err instanceof Error ? err.message : String(err), true));
+        .call(SERVICE_ID, "view.queue", {
+          cliSessionId: detailSessionId,
+          action: "promote",
+          queueId: item.id,
+          interruptIfUnsupported: true
+        })
+        .then(() => {
+          setDetailNotice(willInterrupt ? "已打断当前轮次并发送排队消息。" : "已立即发送排队消息。");
+        })
+        .catch((err) => setDetailNotice(err instanceof Error ? err.message : String(err), true))
+        .finally(() => {
+          if (sendNowBtn.isConnected) sendNowBtn.disabled = false;
+        });
     });
 
     const editBtn = document.createElement("button");
@@ -1162,6 +1220,10 @@ function mountDetailTranscript(
   options: { restoreScrollTop?: number } = {}
 ): void {
   detailTranscript = transcript;
+  detailAppliedDeltaSeq = typeof transcript.latestDeltaSeq === "number" && Number.isFinite(transcript.latestDeltaSeq)
+    ? Math.max(0, Math.floor(transcript.latestDeltaSeq))
+    : 0;
+  detailTranscript.latestDeltaSeq = detailAppliedDeltaSeq;
   syncDetailHeader(transcript.summary);
   syncDetailModelPicker(transcript.summary, true);
   renderDetailInterventions(transcript.summary.cliSessionId, transcript.summary.pendingInterventions);
@@ -1215,21 +1277,27 @@ function applyDeltasToDetail(
   event?: CliTimelineEvent
 ): void {
   if (!detailTranscript || detailTranscript.summary.cliSessionId !== cliSessionId) return;
-  if (latestSeq !== undefined) detailTranscript.summary.latestSeq = latestSeq;
-  if (deltas.length > 0 || event) {
-    detailTranscript.summary.updatedAt = event?.at ?? new Date().toISOString();
-    syncDetailSilenceIndicator(detailTranscript.summary);
+  if (latestSeq !== undefined && latestSeq > detailTranscript.summary.latestSeq) {
+    detailTranscript.summary.latestSeq = latestSeq;
   }
-  if (event) {
+  const selection = selectApplicableDeltas(deltas, detailAppliedDeltaSeq);
+  const toApply = selection.toApply;
+  let eventAdded = false;
+  if (event && !detailTranscript.events.some((e) => e.seq === event.seq)) {
     detailTranscript.events.push(event);
     if (detailTranscript.events.length > 200) detailTranscript.events.shift();
+    eventAdded = true;
+  }
+  if (toApply.length > 0 || eventAdded) {
+    detailTranscript.summary.updatedAt = event?.at ?? new Date().toISOString();
+    syncDetailSilenceIndicator(detailTranscript.summary);
   }
 
   const container = el("detail-turns-container");
   const callbacks = makeDetailBlockCallbacks(cliSessionId, detailTranscript.summary.engine);
   let changedFilesDirty = false;
 
-  for (const delta of deltas) {
+  for (const delta of toApply) {
     switch (delta.kind) {
       case "turn.upsert": {
         const placeholder = container.querySelector(".detail-empty-turns");
@@ -1254,6 +1322,14 @@ function applyDeltasToDetail(
         break;
       }
       case "block.upsert": {
+        const steerClientMsgId =
+          delta.block.kind === "steer" && typeof delta.block.meta?.clientMsgId === "string"
+            ? delta.block.meta.clientMsgId
+            : undefined;
+        if (steerClientMsgId && detailOptimisticNodes.has(steerClientMsgId)) {
+          detailOptimisticNodes.get(steerClientMsgId)?.remove();
+          detailOptimisticNodes.delete(steerClientMsgId);
+        }
         let turnHandle = detailTurnNodes.get(delta.turnIndex);
         if (!turnHandle) {
           const turnObj = detailTranscript.turns.find((t) => t.turnIndex === delta.turnIndex);
@@ -1297,6 +1373,12 @@ function applyDeltasToDetail(
         detailTranscript.summary.queuePaused = delta.paused;
         renderDetailQueueDock(delta.queue, delta.paused);
         syncDetailHeader(detailTranscript.summary);
+        if (delta.queue.length === 0) {
+          const noticeEl = el("detail-notice");
+          if (!noticeEl.classList.contains("error") && (noticeEl.textContent ?? "").includes("已加入队列")) {
+            setDetailNotice("");
+          }
+        }
         break;
       }
       case "interventions.set": {
@@ -1328,16 +1410,24 @@ function applyDeltasToDetail(
     }
   }
 
+  detailAppliedDeltaSeq = selection.nextAppliedDeltaSeq;
+  detailTranscript.latestDeltaSeq = detailAppliedDeltaSeq;
+
   if (changedFilesDirty) {
     renderChangedFilesBar(el("detail-changed-files"), detailTranscript.turns, {
       onOpenFile: (p) => openLocalFile(p),
       onOpenReview: () => openReviewPanel()
     });
   }
-  if (detailViewMode === "raw") {
+  if (detailViewMode === "raw" && (toApply.length > 0 || eventAdded)) {
     renderDetailRawView(detailTranscript);
   }
-  scheduleDetailAutoScroll();
+  if (toApply.length > 0 || eventAdded) {
+    scheduleDetailAutoScroll();
+  }
+  if (selection.gapDetected) {
+    void reconcileSidecar(true);
+  }
 }
 
 function saveActiveDetailState(): void {
@@ -1382,11 +1472,12 @@ async function openDetailSession(
   }
 
   try {
+    const cachedDeltaSeq = cached?.transcript.latestDeltaSeq;
     const res = (await view.services.call(SERVICE_ID, "view.transcript", {
       cliSessionId: targetId,
       focus: false,
-      ...(cacheValid && cached && cached.transcript.summary.latestSeq > 0
-        ? { afterSeq: cached.transcript.summary.latestSeq }
+      ...(cacheValid && cached && typeof cachedDeltaSeq === "number" && cachedDeltaSeq >= 0
+        ? { afterDeltaSeq: cachedDeltaSeq }
         : {}),
       includeRawTail: detailViewMode === "raw",
       refreshModels: options.refreshModels === true
@@ -1405,8 +1496,11 @@ async function openDetailSession(
 
     if (res.incremental && res.deltas) {
       if (res.summary && detailTranscript) {
-        detailTranscript.summary = res.summary;
-        syncDetailHeader(res.summary);
+        detailTranscript.summary = {
+          ...res.summary,
+          latestSeq: Math.max(detailTranscript.summary.latestSeq, res.summary.latestSeq)
+        };
+        syncDetailHeader(detailTranscript.summary);
       }
       applyDeltasToDetail(targetId, res.deltas, res.latestSeq);
     } else if (res.transcript) {
@@ -1430,13 +1524,20 @@ async function sendPromptToDetailSession(message: string, useOppositeMode = fals
   if (!trimmed) return;
   const targetSessionId = detailSessionId;
   const summary = detailTranscript.summary;
-  const isRunning = summary.status === "running" || summary.status === "needs_intervention";
+  const isRunning = summary.status === "running" || summary.status === "needs_intervention" || summary.status === "starting";
+  const supportsNativeSteer = ENGINE_CAPABILITIES[summary.engine].midTurnSteer;
   const effectiveMode: CliFollowUpMode = useOppositeMode
     ? detailFollowUpMode === "queue"
       ? "steer"
       : "queue"
     : detailFollowUpMode;
-  const strategy = isRunning ? (effectiveMode === "queue" ? "queue" : "auto") : "auto";
+  const strategy = isRunning
+    ? effectiveMode === "queue"
+      ? "queue"
+      : supportsNativeSteer
+        ? "in_turn"
+        : "interrupt_and_resume"
+    : "auto";
 
   const model = resolveSelectedModel(el<HTMLSelectElement>("detail-model-select"), el<HTMLInputElement>("detail-model-custom"));
   const effort = el<HTMLSelectElement>("detail-effort").value || undefined;
@@ -1444,6 +1545,13 @@ async function sendPromptToDetailSession(message: string, useOppositeMode = fals
   const interactionMode: CliInteractionMode = el<HTMLButtonElement>("detail-plan-toggle").classList.contains("active")
     ? "plan"
     : "default";
+
+  // Only forward mode/model fields when the user actually diverged from current summary,
+  // avoiding accidental Codex turn interruption or Antigravity respawn during mid-turn steer.
+  const modelChanged = Boolean(model && model !== summary.model);
+  const effortChanged = Boolean(effort && effort !== summary.reasoningEffort);
+  const permChanged = Boolean(permissionMode && permissionMode !== (summary.permissionMode ?? defaultPermissionMode));
+  const interactionChanged = interactionMode !== (summary.interactionMode ?? "default");
 
   const clientMsgId = `opt_sc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   if (strategy !== "queue") {
@@ -1460,7 +1568,7 @@ async function sendPromptToDetailSession(message: string, useOppositeMode = fals
     bubble.append(body);
     const meta = document.createElement("div");
     meta.className = "cli-bubble-meta";
-    meta.textContent = "发送中…";
+    meta.textContent = strategy === "interrupt_and_resume" ? "正在打断并续聊发送…" : "发送中…";
     row.append(bubble, meta);
     container.append(row);
     detailOptimisticNodes.set(clientMsgId, row);
@@ -1473,16 +1581,26 @@ async function sendPromptToDetailSession(message: string, useOppositeMode = fals
       message: trimmed,
       strategy,
       clientMsgId,
-      permissionMode,
-      interactionMode,
-      ...(model ? { model } : {}),
-      ...(effort ? { reasoningEffort: effort } : {})
-    })) as unknown as { queued?: boolean };
+      ...(permChanged ? { permissionMode } : {}),
+      ...(interactionChanged ? { interactionMode } : {}),
+      ...(modelChanged ? { model } : {}),
+      ...(effortChanged ? { reasoningEffort: effort } : {})
+    })) as unknown as { queued?: boolean; deliveryMode?: string; degradedReason?: string };
     detailComposerTouchedId = undefined;
     if (res.queued) {
       detailOptimisticNodes.get(clientMsgId)?.remove();
       detailOptimisticNodes.delete(clientMsgId);
-      setDetailNotice("已加入队列，本轮结束后将自动发送。");
+      setDetailNotice(
+        res.degradedReason
+          ? "当前引擎不支持轮内插话，已加入队列待本轮结束后自动发送。"
+          : "已加入队列，本轮结束后将自动发送。"
+      );
+    } else if (res.deliveryMode === "codex.turn_steer" || res.deliveryMode === "claude.sdk_priority_next") {
+      detailOptimisticNodes.get(clientMsgId)?.remove();
+      detailOptimisticNodes.delete(clientMsgId);
+      setDetailNotice("已向当前轮次发送插话。");
+    } else if (res.deliveryMode === "antigravity.restart_resume" || res.deliveryMode === "codex.interrupt_and_start") {
+      setDetailNotice("已打断当前轮次并通过续聊发送。");
     } else {
       setDetailNotice("");
     }
@@ -1611,6 +1729,9 @@ async function loadInspect(refreshModels = false, silentError = false): Promise<
     })) as unknown as InspectResult;
     enginesMap = res.engines ?? {};
     enginePreferences = res.enginePreferences ?? {};
+    if (res.effectiveSettings?.defaultPermissionMode) {
+      defaultPermissionMode = res.effectiveSettings.defaultPermissionMode;
+    }
     sessions = res.sessions ?? [];
     renderWorkspaceContextBar(res.controlWorkspace);
     renderEngines();
@@ -1634,7 +1755,7 @@ async function loadInspect(refreshModels = false, silentError = false): Promise<
 async function reconcileActiveDetail(): Promise<void> {
   if (activePage !== "detail" || !detailSessionId || !detailTranscript) return;
   const targetId = detailSessionId;
-  const afterSeq = detailTranscript.summary.latestSeq;
+  const afterDeltaSeq = detailAppliedDeltaSeq;
   const vp = el("detail-stream-viewport");
   const prevScrollTop = vp.scrollTop;
   const nearBottom = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 64;
@@ -1642,7 +1763,7 @@ async function reconcileActiveDetail(): Promise<void> {
   const res = (await view.services.call(SERVICE_ID, "view.transcript", {
     cliSessionId: targetId,
     focus: false,
-    ...(afterSeq > 0 ? { afterSeq } : {}),
+    afterDeltaSeq,
     includeRawTail: detailViewMode === "raw",
     refreshModels: false
   })) as unknown as TranscriptResponse;
@@ -1660,13 +1781,13 @@ async function reconcileActiveDetail(): Promise<void> {
 
   if (res.incremental && res.deltas) {
     if (res.summary && detailTranscript) {
-      detailTranscript.summary = res.summary;
-      syncDetailHeader(res.summary);
+      detailTranscript.summary = {
+        ...res.summary,
+        latestSeq: Math.max(detailTranscript.summary.latestSeq, res.summary.latestSeq)
+      };
+      syncDetailHeader(detailTranscript.summary);
     }
-    if (
-      res.deltas.length > 0 ||
-      (res.latestSeq !== undefined && detailTranscript && res.latestSeq > detailTranscript.summary.latestSeq)
-    ) {
+    if (res.deltas.length > 0) {
       applyDeltasToDetail(targetId, res.deltas, res.latestSeq);
     }
   } else if (res.transcript) {
@@ -1942,6 +2063,7 @@ function applySidecarSessionDeleted(deletedId: string): void {
   if (detailSessionId === deletedId) {
     detailSessionId = undefined;
     detailTranscript = null;
+    detailAppliedDeltaSeq = 0;
     detailTurnNodes.clear();
     detailOptimisticNodes.clear();
     el("detail-turns-container").replaceChildren();

@@ -655,7 +655,7 @@ export class ClaudeSdkSession {
         if (pType === "text" && typeof rec?.text === "string") {
           texts.push(rec.text);
         } else if (pType === "thinking" && typeof rec?.thinking === "string") {
-          actions.push({ kind: "reasoning_delta", text: rec.thinking });
+          actions.push({ kind: "reasoning_message", text: rec.thinking });
         } else if (pType === "tool_use") {
           const toolId = asString(rec?.id) ?? randomUUID().slice(0, 8);
           const name = asString(rec?.name) ?? "tool";

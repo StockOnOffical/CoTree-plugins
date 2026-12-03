@@ -13,7 +13,8 @@ import {
   type CliNativeSessionEntry,
   type CliPermissionMode,
   type CliServiceTier,
-  mapPermissionModeToCodexPolicy
+  mapPermissionModeToCodexPolicy,
+  normalizeCodexApprovalPolicy
 } from "../shared.js";
 import {
   buildCodexRpcNotification,
@@ -83,7 +84,6 @@ export class CodexSharedHost {
   private writeChain: Promise<void> = Promise.resolve();
   private initPromise: Promise<void> | undefined;
   private stdoutLineBuffer = "";
-  private stderrLineBuffer = "";
   private threadCallbacks = new Map<string, CodexThreadCallbacks>();
   private threadClosings = new Map<string, Array<() => void>>();
   private lastBoundThreadId: string | undefined;
@@ -145,7 +145,6 @@ export class CodexSharedHost {
       });
       this.processId = spawned.processId;
       this.stdoutLineBuffer = "";
-      this.stderrLineBuffer = "";
       this.startReader(spawned.processId);
 
       try {
@@ -268,10 +267,7 @@ export class CodexSharedHost {
     await this.ensureReady(callContext);
     const mapped = mapPermissionModeToCodexPolicy(input.permissionMode);
     const approvalPolicy =
-      input.approvalPolicyOverride &&
-      ["on-request", "untrusted", "on-failure", "never"].includes(input.approvalPolicyOverride)
-        ? input.approvalPolicyOverride
-        : mapped.approvalPolicy;
+      normalizeCodexApprovalPolicy(input.approvalPolicyOverride) ?? mapped.approvalPolicy;
     const sandbox = input.sandboxOverride ?? mapped.sandbox;
 
     const baseParams: Record<string, unknown> = {
@@ -366,10 +362,7 @@ export class CodexSharedHost {
     await this.ensureReady(callContext);
     const mapped = mapPermissionModeToCodexPolicy(input.permissionMode);
     const approvalPolicy =
-      input.approvalPolicyOverride &&
-      ["on-request", "untrusted", "on-failure", "never"].includes(input.approvalPolicyOverride)
-        ? input.approvalPolicyOverride
-        : mapped.approvalPolicy;
+      normalizeCodexApprovalPolicy(input.approvalPolicyOverride) ?? mapped.approvalPolicy;
 
     const inputItems: Array<Record<string, unknown>> = [];
     const extraFileNotes: string[] = [];
@@ -720,7 +713,6 @@ export class CodexSharedHost {
             stdoutChunk = nl >= 0 ? stdoutChunk.slice(nl + 1) : "";
           }
           if (stderrDropped) {
-            this.stderrLineBuffer = "";
             const nl = stderrChunk.indexOf("\n");
             stderrChunk = nl >= 0 ? stderrChunk.slice(nl + 1) : "";
           }
@@ -814,7 +806,6 @@ export class CodexSharedHost {
   private handleStderr(chunk: string): void {
     const cleaned = stripAnsi(chunk);
     if (!cleaned) return;
-    this.stderrLineBuffer += cleaned;
     const targetCb =
       (this.lastBoundThreadId ? this.threadCallbacks.get(this.lastBoundThreadId) : undefined) ??
       [...this.threadCallbacks.values()][0];

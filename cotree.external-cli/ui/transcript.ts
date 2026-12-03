@@ -4,6 +4,7 @@ import "@cotree/plugin-sdk/theme.css";
 import "./transcript.css";
 import {
   ALL_CLI_ENGINES,
+  ENGINE_CAPABILITIES,
   PLUGIN_ID,
   PRIMARY_CLI_ENGINES,
   SERVICE_ID,
@@ -12,6 +13,7 @@ import {
   isAcpEngine,
   isAgentOwnedSession,
   isTerminalCliStatus,
+  selectApplicableDeltas,
   type CliAttachmentRef,
   type CliEngine,
   type CliEnginePreference,
@@ -67,10 +69,12 @@ type TranscriptResponse = {
   focusedCliSessionId: string | null;
   engines: EnginesInspectMap;
   enginePreferences?: Partial<Record<CliEngine, CliEnginePreference>>;
+  defaultPermissionMode?: CliPermissionMode;
   sessions: CliSessionSummary[];
   transcript?: CliSessionTranscript | null;
   incremental?: boolean;
   latestSeq?: number;
+  latestDeltaSeq?: number;
   summary?: CliSessionSummary;
   deltas?: CliTranscriptDelta[];
 };
@@ -101,8 +105,10 @@ const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElem
 let sessions: CliSessionSummary[] = [];
 let enginesMap: EnginesInspectMap = {};
 let enginePreferences: Partial<Record<CliEngine, CliEnginePreference>> = {};
+let defaultPermissionMode: CliPermissionMode = "full_access";
 let selectedId: string | undefined;
 let currentTranscript: CliSessionTranscript | null = null;
+let appliedDeltaSeq = 0;
 let engineFilter: "all" | "acp_more" | CliEngine = "all";
 let searchQuery = "";
 let viewMode: "readable" | "raw" = "readable";
@@ -484,6 +490,10 @@ function syncNewModelPicker(options: { preserveCurrentSelection?: boolean } = {}
     ...(currentModel ? { selectedModel: currentModel } : {})
   });
   populateEffortSelect(effortSelect, effortWrap, catalog, resolveSelectedModel(selectEl, customEl), currentEffort);
+  if (!options.preserveCurrentSelection) {
+    el<HTMLSelectElement>("new-permission").value =
+      enginePreferences[engine]?.permissionMode ?? defaultPermissionMode;
+  }
   el("new-model-hint").textContent = formatCatalogHint(catalog);
 }
 
@@ -498,7 +508,7 @@ function syncComposerPillLabels(): void {
   el("composer-effort-label").textContent = effortOpt?.textContent ?? "默认";
 
   const permSel = el<HTMLSelectElement>("steer-permission");
-  const perm = (permSel.value as CliPermissionMode) || "supervised";
+  const perm = (permSel.value as CliPermissionMode) || defaultPermissionMode;
   el("composer-perm-label").textContent = permissionModeDisplay(perm).short;
   el("composer-perm-icon").replaceChildren(createUiIcon(permissionModeDisplay(perm).icon, 13));
 }
@@ -734,6 +744,23 @@ function renderContextMeter(summary: CliSessionSummary): void {
   text.textContent = `${usedK}k/${maxK}k · ${pct}%`;
 }
 
+function queuePromoteOptionsFor(summary?: CliSessionSummary | null): { promoteLabel: string; promoteTitle: string } {
+  const willInterrupt = Boolean(
+    summary &&
+      (summary.status === "running" || summary.status === "needs_intervention" || summary.status === "starting") &&
+      !ENGINE_CAPABILITIES[summary.engine].midTurnSteer
+  );
+  return willInterrupt
+    ? {
+        promoteLabel: "打断发送",
+        promoteTitle: "停止当前轮次并立即续聊发送 (Ctrl+Shift+Enter)"
+      }
+    : {
+        promoteLabel: "立即发",
+        promoteTitle: "立即发送 (Ctrl+Shift+Enter)"
+      };
+}
+
 function syncComposerPrimaryAction(): void {
   const summary = currentTranscript?.summary;
   const sendBtn = el<HTMLButtonElement>("btn-steer");
@@ -741,7 +768,9 @@ function syncComposerPrimaryAction(): void {
   const hint = el("composer-hint");
   if (!summary) return;
 
-  const isRunning = summary.status === "running" || summary.status === "starting";
+  const isRunning = summary.status === "running" || summary.status === "starting" || summary.status === "needs_intervention";
+  const supportsNativeSteer = ENGINE_CAPABILITIES[summary.engine].midTurnSteer;
+  const steerWord = supportsNativeSteer ? "插话" : "打断插话";
   const hasText = composer.hasSendableContent();
 
   if (isRunning && !hasText) {
@@ -752,7 +781,9 @@ function syncComposerPrimaryAction(): void {
     sendBtn.setAttribute("aria-label", "停止当前生成");
     setOnlyIcon(sendBtn, "square", 12);
     sideStopBtn.hidden = true;
-    hint.textContent = "运行中 · 输入可排队或插话";
+    hint.textContent = supportsNativeSteer
+      ? "运行中 · 输入可排队或插话"
+      : `运行中 · ${engineDisplayName(summary.engine)} 支持排队或打断续聊`;
   } else {
     sendBtn.className = "composer-send-circle";
     sendBtn.dataset.action = "send";
@@ -760,10 +791,17 @@ function syncComposerPrimaryAction(): void {
     if (isRunning) {
       const icon: UiIconName = followUpMode === "queue" ? "listPlus" : "cornerUpRight";
       setOnlyIcon(sendBtn, icon, 15);
-      sendBtn.title = followUpMode === "queue" ? "加入发送队列 (Enter)" : "运行中直接插话 (Enter)";
+      sendBtn.title =
+        followUpMode === "queue"
+          ? "加入发送队列 (Enter)"
+          : supportsNativeSteer
+            ? "运行中直接插话 (Enter)"
+            : "打断当前轮次并续聊发送 (Enter)";
       sendBtn.setAttribute("aria-label", sendBtn.title);
       hint.textContent =
-        followUpMode === "queue" ? "Enter 排队 · Ctrl+Enter 插话" : "Enter 插话 · Ctrl+Enter 排队";
+        followUpMode === "queue"
+          ? `Enter 排队 · Ctrl+Enter ${steerWord}`
+          : `Enter ${steerWord} · Ctrl+Enter 排队`;
     } else {
       setOnlyIcon(sendBtn, "arrowUp", 16);
       const settled = summary.executionSettled || isTerminalCliStatus(summary.status);
@@ -870,7 +908,7 @@ function syncCanvasHeader(summary: CliSessionSummary): void {
   el<HTMLButtonElement>("btn-kill").disabled = settled;
 
   // Sync composer pill controls
-  const perm = summary.permissionMode ?? "supervised";
+  const perm = summary.permissionMode ?? defaultPermissionMode;
   el<HTMLSelectElement>("steer-permission").value = perm;
   syncComposerPillLabels();
 
@@ -880,12 +918,19 @@ function syncCanvasHeader(summary: CliSessionSummary): void {
   fastBtn.classList.toggle("active", summary.serviceTier === "fast");
 
   const followBtn = el<HTMLButtonElement>("btn-followup-mode");
+  const supportsNativeSteer = ENGINE_CAPABILITIES[summary.engine].midTurnSteer;
   setIconAndText(
     followBtn,
     followUpMode === "queue" ? "listPlus" : "cornerUpRight",
-    followUpMode === "queue" ? "排队" : "插话",
+    followUpMode === "queue" ? "排队" : supportsNativeSteer ? "插话" : "打断插话",
     13
   );
+  followBtn.title =
+    followUpMode === "queue"
+      ? "当前为排队模式：运行中发送的消息将在本轮结束后自动发送（点击切换）"
+      : supportsNativeSteer
+        ? "当前为插话模式：运行中直接向当前轮次注入消息（点击切换为排队）"
+        : `${engineDisplayName(summary.engine)} 不支持轮内注入，发送时将停止当前轮次并通过续聊发送（点击切换为排队）`;
   followBtn.classList.toggle("active", followUpMode === "steer");
 
   syncComposerPrimaryAction();
@@ -938,13 +983,21 @@ function clearMountedTurns(): void {
 
 function mountFullTranscript(transcript: CliSessionTranscript, options: { restoreScrollTop?: number } = {}): void {
   currentTranscript = transcript;
+  appliedDeltaSeq = typeof transcript.latestDeltaSeq === "number" && Number.isFinite(transcript.latestDeltaSeq)
+    ? Math.max(0, Math.floor(transcript.latestDeltaSeq))
+    : 0;
+  currentTranscript.latestDeltaSeq = appliedDeltaSeq;
   el("canvas-empty").hidden = true;
   el("canvas-active").hidden = false;
 
   syncCanvasHeader(transcript.summary);
   syncComposerModelPicker(transcript.summary, true);
   renderInterventions(transcript.summary.cliSessionId, transcript.summary.pendingInterventions);
-  composer.renderQueueDock(transcript.queue ?? [], transcript.summary.queuePaused === true);
+  composer.renderQueueDock(
+    transcript.queue ?? [],
+    transcript.summary.queuePaused === true,
+    queuePromoteOptionsFor(transcript.summary)
+  );
 
   clearMountedTurns();
   const container = el("turns-container");
@@ -984,21 +1037,27 @@ function applyDeltasToCurrentTranscript(
   event?: CliTimelineEvent
 ): void {
   if (!currentTranscript || currentTranscript.summary.cliSessionId !== cliSessionId) return;
-  if (latestSeq !== undefined) currentTranscript.summary.latestSeq = latestSeq;
-  if (deltas.length > 0 || event) {
-    currentTranscript.summary.updatedAt = event?.at ?? new Date().toISOString();
-    syncSilenceIndicator(currentTranscript.summary);
+  if (latestSeq !== undefined && latestSeq > currentTranscript.summary.latestSeq) {
+    currentTranscript.summary.latestSeq = latestSeq;
   }
-  if (event) {
+  const selection = selectApplicableDeltas(deltas, appliedDeltaSeq);
+  const toApply = selection.toApply;
+  let eventAdded = false;
+  if (event && !currentTranscript.events.some((e) => e.seq === event.seq)) {
     currentTranscript.events.push(event);
     if (currentTranscript.events.length > 200) currentTranscript.events.shift();
+    eventAdded = true;
+  }
+  if (toApply.length > 0 || eventAdded) {
+    currentTranscript.summary.updatedAt = event?.at ?? new Date().toISOString();
+    syncSilenceIndicator(currentTranscript.summary);
   }
 
   const container = el("turns-container");
   const callbacks = makeBlockCallbacks(cliSessionId, currentTranscript.summary.engine);
   let changedFilesDirty = false;
 
-  for (const delta of deltas) {
+  for (const delta of toApply) {
     switch (delta.kind) {
       case "turn.upsert": {
         if (delta.clientMsgId && optimisticNodes.has(delta.clientMsgId)) {
@@ -1021,6 +1080,14 @@ function applyDeltasToCurrentTranscript(
         break;
       }
       case "block.upsert": {
+        const steerClientMsgId =
+          delta.block.kind === "steer" && typeof delta.block.meta?.clientMsgId === "string"
+            ? delta.block.meta.clientMsgId
+            : undefined;
+        if (steerClientMsgId && optimisticNodes.has(steerClientMsgId)) {
+          optimisticNodes.get(steerClientMsgId)?.remove();
+          optimisticNodes.delete(steerClientMsgId);
+        }
         let turnHandle = turnNodes.get(delta.turnIndex);
         if (!turnHandle) {
           const turnObj = currentTranscript.turns.find((t) => t.turnIndex === delta.turnIndex);
@@ -1060,8 +1127,14 @@ function applyDeltasToCurrentTranscript(
         currentTranscript.queue = delta.queue;
         currentTranscript.summary.queuedCount = delta.queue.length;
         currentTranscript.summary.queuePaused = delta.paused;
-        composer.renderQueueDock(delta.queue, delta.paused);
+        composer.renderQueueDock(delta.queue, delta.paused, queuePromoteOptionsFor(currentTranscript.summary));
         syncCanvasHeader(currentTranscript.summary);
+        if (delta.queue.length === 0) {
+          const noticeEl = el("notice");
+          if (!noticeEl.classList.contains("error") && (noticeEl.textContent ?? "").includes("已加入队列")) {
+            setNotice("");
+          }
+        }
         break;
       }
       case "interventions.set": {
@@ -1093,16 +1166,24 @@ function applyDeltasToCurrentTranscript(
     }
   }
 
+  appliedDeltaSeq = selection.nextAppliedDeltaSeq;
+  currentTranscript.latestDeltaSeq = appliedDeltaSeq;
+
   if (changedFilesDirty) {
     renderChangedFilesBar(el("changed-files-bar"), currentTranscript.turns, {
       onOpenFile: (p) => openLocalFile(p),
       onOpenReview: () => openReviewPanel()
     });
   }
-  if (viewMode === "raw") {
+  if (viewMode === "raw" && (toApply.length > 0 || eventAdded)) {
     renderRawView(currentTranscript);
   }
-  scheduleAutoScroll();
+  if (toApply.length > 0 || eventAdded) {
+    scheduleAutoScroll();
+  }
+  if (selection.gapDetected) {
+    void reconcileActiveTranscript(true);
+  }
 }
 
 // ============================================================================
@@ -1132,11 +1213,12 @@ async function selectSession(targetId: string, options: { forceFull?: boolean; r
   }
 
   try {
+    const cachedDeltaSeq = cached?.transcript.latestDeltaSeq;
     const res = (await view.services.call(SERVICE_ID, "view.transcript", {
       cliSessionId: targetId,
       focus: true,
-      ...(cacheValid && cached && cached.transcript.summary.latestSeq > 0
-        ? { afterSeq: cached.transcript.summary.latestSeq }
+      ...(cacheValid && cached && typeof cachedDeltaSeq === "number" && cachedDeltaSeq >= 0
+        ? { afterDeltaSeq: cachedDeltaSeq }
         : {}),
       includeRawTail: viewMode === "raw",
       refreshModels: options.refreshModels === true
@@ -1155,8 +1237,11 @@ async function selectSession(targetId: string, options: { forceFull?: boolean; r
 
     if (res.incremental && res.deltas) {
       if (res.summary && currentTranscript) {
-        currentTranscript.summary = res.summary;
-        syncCanvasHeader(res.summary);
+        currentTranscript.summary = {
+          ...res.summary,
+          latestSeq: Math.max(currentTranscript.summary.latestSeq, res.summary.latestSeq)
+        };
+        syncCanvasHeader(currentTranscript.summary);
       }
       applyDeltasToCurrentTranscript(targetId, res.deltas, res.latestSeq);
     } else if (res.transcript) {
@@ -1182,6 +1267,9 @@ async function loadInitial(options: { refreshModels?: boolean } = {}): Promise<v
 
     enginesMap = res.engines ?? {};
     enginePreferences = res.enginePreferences ?? {};
+    if (res.defaultPermissionMode) {
+      defaultPermissionMode = res.defaultPermissionMode;
+    }
     sessions = res.sessions ?? [];
     renderWorkspaceContextBar(res.controlWorkspace);
     renderEngines();
@@ -1221,14 +1309,14 @@ async function reconcileActiveTranscript(force = false): Promise<void> {
       return;
     }
     const targetId = selectedId;
-    const afterSeq = currentTranscript.summary.latestSeq;
+    const afterDeltaSeq = appliedDeltaSeq;
     const vp = el("stream-viewport");
     const prevScrollTop = vp.scrollTop;
     const nearBottom = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 64;
 
     const res = (await view.services.call(SERVICE_ID, "view.transcript", {
       cliSessionId: targetId,
-      ...(afterSeq > 0 ? { afterSeq } : {}),
+      afterDeltaSeq,
       includeRawTail: viewMode === "raw",
       refreshModels: false
     })) as unknown as TranscriptResponse;
@@ -1246,13 +1334,13 @@ async function reconcileActiveTranscript(force = false): Promise<void> {
 
     if (res.incremental && res.deltas) {
       if (res.summary && currentTranscript) {
-        currentTranscript.summary = res.summary;
-        syncCanvasHeader(res.summary);
+        currentTranscript.summary = {
+          ...res.summary,
+          latestSeq: Math.max(currentTranscript.summary.latestSeq, res.summary.latestSeq)
+        };
+        syncCanvasHeader(currentTranscript.summary);
       }
-      if (
-        res.deltas.length > 0 ||
-        (res.latestSeq !== undefined && currentTranscript && res.latestSeq > currentTranscript.summary.latestSeq)
-      ) {
+      if (res.deltas.length > 0) {
         applyDeltasToCurrentTranscript(targetId, res.deltas, res.latestSeq);
       }
     } else if (res.transcript) {
@@ -1282,13 +1370,20 @@ async function sendPromptToCurrentSession(input: {
   if (!selectedId || !currentTranscript) return;
   const targetSessionId = selectedId;
   const summary = currentTranscript.summary;
-  const isRunning = summary.status === "running" || summary.status === "needs_intervention";
+  const isRunning = summary.status === "running" || summary.status === "needs_intervention" || summary.status === "starting";
+  const supportsNativeSteer = ENGINE_CAPABILITIES[summary.engine].midTurnSteer;
   const effectiveMode: CliFollowUpMode = input.useOppositeMode
     ? followUpMode === "queue"
       ? "steer"
       : "queue"
     : followUpMode;
-  const strategy = isRunning ? (effectiveMode === "queue" ? "queue" : "auto") : "auto";
+  const strategy = isRunning
+    ? effectiveMode === "queue"
+      ? "queue"
+      : supportsNativeSteer
+        ? "in_turn"
+        : "interrupt_and_resume"
+    : "auto";
 
   const model = resolveSelectedModel(el<HTMLSelectElement>("steer-model-select"), el<HTMLInputElement>("steer-model-custom"));
   const effort = el<HTMLSelectElement>("steer-effort").value || undefined;
@@ -1299,6 +1394,12 @@ async function sendPromptToCurrentSession(input: {
   const serviceTier: CliServiceTier = el<HTMLButtonElement>("btn-fast-tier").classList.contains("active")
     ? "fast"
     : "default";
+
+  const modelChanged = Boolean(model && model !== summary.model);
+  const effortChanged = Boolean(effort && effort !== summary.reasoningEffort);
+  const permChanged = Boolean(permissionMode && permissionMode !== (summary.permissionMode ?? defaultPermissionMode));
+  const interactionChanged = interactionMode !== (summary.interactionMode ?? "default");
+  const tierChanged = serviceTier !== (summary.serviceTier ?? "default");
 
   const clientMsgId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   if (strategy !== "queue") {
@@ -1312,7 +1413,7 @@ async function sendPromptToCurrentSession(input: {
     bubble.append(body);
     const meta = document.createElement("div");
     meta.className = "cli-bubble-meta";
-    meta.textContent = "发送中…";
+    meta.textContent = strategy === "interrupt_and_resume" ? "正在打断并续聊发送…" : "发送中…";
     row.append(bubble, meta);
     el("turns-container").append(row);
     optimisticNodes.set(clientMsgId, row);
@@ -1325,18 +1426,28 @@ async function sendPromptToCurrentSession(input: {
       message: input.message,
       strategy,
       clientMsgId,
-      permissionMode,
-      interactionMode,
-      serviceTier,
-      ...(model ? { model } : {}),
-      ...(effort ? { reasoningEffort: effort } : {}),
+      ...(permChanged ? { permissionMode } : {}),
+      ...(interactionChanged ? { interactionMode } : {}),
+      ...(tierChanged ? { serviceTier } : {}),
+      ...(modelChanged ? { model } : {}),
+      ...(effortChanged ? { reasoningEffort: effort } : {}),
       ...(input.attachments.length > 0 ? { attachments: input.attachments } : {})
-    })) as unknown as { queued?: boolean; deliveryMode?: string };
+    })) as unknown as { queued?: boolean; deliveryMode?: string; degradedReason?: string };
     composerTouchedSessionId = undefined;
     if (res.queued) {
       optimisticNodes.get(clientMsgId)?.remove();
       optimisticNodes.delete(clientMsgId);
-      setNotice("已加入队列，本轮结束后将自动发送。");
+      setNotice(
+        res.degradedReason
+          ? "当前引擎不支持轮内插话，已加入队列待本轮结束后自动发送。"
+          : "已加入队列，本轮结束后将自动发送。"
+      );
+    } else if (res.deliveryMode === "codex.turn_steer" || res.deliveryMode === "claude.sdk_priority_next") {
+      optimisticNodes.get(clientMsgId)?.remove();
+      optimisticNodes.delete(clientMsgId);
+      setNotice("已向当前轮次发送插话。");
+    } else if (res.deliveryMode === "antigravity.restart_resume" || res.deliveryMode === "codex.interrupt_and_start") {
+      setNotice("已打断当前轮次并通过续聊发送。");
     } else {
       setNotice("");
     }
@@ -1644,7 +1755,7 @@ const composer = new ProComposerController(
           const started = (await view.services.call(SERVICE_ID, "view.start", {
             engine: currentTranscript.summary.engine,
             cwd: currentTranscript.summary.cwdRelative,
-            permissionMode: currentTranscript.summary.permissionMode ?? "supervised",
+            permissionMode: currentTranscript.summary.permissionMode ?? defaultPermissionMode,
             ...(currentTranscript.summary.model ? { model: currentTranscript.summary.model } : {})
           })) as unknown as { cliSessionId?: string };
           if (started.cliSessionId) await selectSession(started.cliSessionId, { forceFull: true });
@@ -1656,11 +1767,19 @@ const composer = new ProComposerController(
     },
     onQueuePromote: async (queueId) => {
       if (!selectedId) return;
+      const summary = currentTranscript?.summary;
+      const willInterrupt = Boolean(
+        summary &&
+          (summary.status === "running" || summary.status === "needs_intervention" || summary.status === "starting") &&
+          !ENGINE_CAPABILITIES[summary.engine].midTurnSteer
+      );
       await view.services.call(SERVICE_ID, "view.queue", {
         cliSessionId: selectedId,
         action: "promote",
+        interruptIfUnsupported: true,
         ...(queueId ? { queueId } : {})
       });
+      setNotice(willInterrupt ? "已打断当前轮次并发送排队消息。" : "已立即发送排队消息。");
     },
     onQueueEdit: async (queueId, newText) => {
       if (!selectedId) return;
@@ -1698,7 +1817,7 @@ const composer = new ProComposerController(
 
 function cyclePermissionMode(): void {
   const order: CliPermissionMode[] = ["supervised", "accept_edits", "auto", "full_access"];
-  const current = (el<HTMLSelectElement>("steer-permission").value as CliPermissionMode) || "supervised";
+  const current = (el<HTMLSelectElement>("steer-permission").value as CliPermissionMode) || defaultPermissionMode;
   const next = order[(order.indexOf(current) + 1) % order.length]!;
   el<HTMLSelectElement>("steer-permission").value = next;
   syncComposerPillLabels();
@@ -1948,6 +2067,7 @@ function applySessionDeletedLocally(deletedId: string, nextFocusedId?: string | 
   if (selectedId === deletedId) {
     selectedId = undefined;
     currentTranscript = null;
+    appliedDeltaSeq = 0;
     turnNodes.clear();
     optimisticNodes.clear();
     el("turns-container").replaceChildren();

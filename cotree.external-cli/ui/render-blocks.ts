@@ -705,9 +705,30 @@ export function createBlockDomHandle(
                 : "错误输出"
               : "系统";
 
+  const formatWorklogTitle = (blk: CliTranscriptBlock): string => {
+    const base = stripAnsi(blk.title);
+    if (blk.kind !== "tool") return base;
+    const rawParams = blk.meta?.parameters;
+    if (!rawParams || typeof rawParams !== "object" || Array.isArray(rawParams)) return base;
+    const params = rawParams as Record<string, unknown>;
+    const candidate =
+      params.Path ??
+      params.path ??
+      params.file_path ??
+      params.filePath ??
+      params.DirectoryPath ??
+      params.SearchPath ??
+      params.CommandLine ??
+      params.command;
+    if (typeof candidate !== "string" || !candidate.trim()) return base;
+    const compact = candidate.trim().replace(/\s+/g, " ");
+    const truncated = compact.length > 72 ? `${compact.slice(0, 69)}…` : compact;
+    return `${base} · ${truncated}`;
+  };
+
   const titleEl = document.createElement("span");
   titleEl.className = "cli-tool-title worklog-title cli-mono";
-  titleEl.textContent = stripAnsi(block.title);
+  titleEl.textContent = formatWorklogTitle(block);
   const chevron = createUiIcon("chevronRight", 13, "worklog-chevron");
   left.append(kindIcon, kindLabel, titleEl, chevron);
 
@@ -819,14 +840,16 @@ export function createBlockDomHandle(
       block.status = status;
       if (title) {
         block.title = title;
-        titleEl.textContent = stripAnsi(title);
       }
       if (meta) block.meta = { ...(block.meta ?? {}), ...meta };
+      titleEl.textContent = formatWorklogTitle(block);
+      details.classList.toggle("is-failed", block.status === "failed");
       syncStatusPill();
     },
     replaceBlock(next) {
       block = { ...next };
-      titleEl.textContent = stripAnsi(next.title);
+      titleEl.textContent = formatWorklogTitle(block);
+      details.classList.toggle("is-failed", block.status === "failed");
       syncStatusPill();
       renderBodyContent();
     },
@@ -1017,9 +1040,13 @@ export function createTurnDomHandle(
       blockHandles.set(blk.id, handle);
       blocksHost.append(handle.element);
     }
-    const idx = turn.blocks.findIndex((b) => b.id === blk.id);
-    if (idx >= 0) turn.blocks[idx] = blk;
-    else turn.blocks.push(blk);
+    const clonedBlock: CliTranscriptBlock = {
+      ...blk,
+      ...(blk.meta ? { meta: { ...blk.meta } } : {})
+    };
+    const idx = turn.blocks.findIndex((b) => b.id === clonedBlock.id);
+    if (idx >= 0) turn.blocks[idx] = clonedBlock;
+    else turn.blocks.push(clonedBlock);
     syncToolGroupHint();
   };
 

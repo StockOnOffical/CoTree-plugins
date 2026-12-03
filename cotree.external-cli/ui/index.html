@@ -57,10 +57,10 @@
             </label>
             <label>权限模式
               <select id="start-permission" class="cotree-select">
-                <option value="supervised">受控审批</option>
-                <option value="accept_edits">自动编辑</option>
+                <option value="full_access" selected>完全放行</option>
                 <option value="auto">AI 自动审核</option>
-                <option value="full_access">完全放行</option>
+                <option value="accept_edits">自动编辑</option>
+                <option value="supervised">受控审批</option>
               </select>
             </label>
           </div>
@@ -245,13 +245,13 @@
 
               <div class="composer-pill-select" title="权限审批模式">
                 <span id="detail-perm-icon" class="pill-leading-icon"></span>
-                <span id="detail-perm-label" class="pill-display-label">受控审批</span>
+                <span id="detail-perm-label" class="pill-display-label">完全放行</span>
                 <span class="pill-chevron" data-detail-chevron></span>
                 <select id="detail-permission" class="pill-overlay-select" aria-label="切换权限模式">
-                  <option value="supervised">受控审批</option>
-                  <option value="accept_edits">自动编辑</option>
+                  <option value="full_access" selected>完全放行</option>
                   <option value="auto">AI 自动审核</option>
-                  <option value="full_access">完全放行</option>
+                  <option value="accept_edits">自动编辑</option>
+                  <option value="supervised">受控审批</option>
                 </select>
               </div>
 
