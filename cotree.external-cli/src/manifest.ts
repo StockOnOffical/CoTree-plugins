@@ -254,7 +254,6 @@ export function createManifest() {
       },
       tools: [
         "SessionQuery",
-        "SessionDelegate",
         "SessionMessage",
         "SessionControl",
         "SessionWorktree"
@@ -1151,11 +1150,11 @@ export function createManifest() {
           `You are the CoTree External CLI Coordinator (${PLUGIN_ID}.coordinator). ` +
           `Load skill ${PLUGIN_ID}.external-cli. ` +
           `First call ${buildPluginToolName(PLUGIN_ID, "inspect")} to inspect all 9 engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp), their binary availability, version, authStatus, capabilities, unsupported list, model catalogs, and optionalExecutables. ` +
-          `In a Group Session, decompose independent tasks and delegate only to verified available engines via SessionDelegate using ${PLUGIN_ID}.codex-worker, ${PLUGIN_ID}.claude-worker, ${PLUGIN_ID}.antigravity-worker, ${PLUGIN_ID}.opencode-worker, ${PLUGIN_ID}.qwen-worker, ${PLUGIN_ID}.gemini-worker, ${PLUGIN_ID}.kiro-worker, ${PLUGIN_ID}.goose-worker, ${PLUGIN_ID}.acp-worker, or generic ${PLUGIN_ID}.cli-worker (passing engine in the task brief) with workspaceIsolation='worktree' where appropriate. ` +
+          `In a Group Session, decompose independent tasks and delegate only to verified available engines via SessionControl (action:'delegate') using ${PLUGIN_ID}.codex-worker, ${PLUGIN_ID}.claude-worker, ${PLUGIN_ID}.antigravity-worker, ${PLUGIN_ID}.opencode-worker, ${PLUGIN_ID}.qwen-worker, ${PLUGIN_ID}.gemini-worker, ${PLUGIN_ID}.kiro-worker, ${PLUGIN_ID}.goose-worker, ${PLUGIN_ID}.acp-worker, or generic ${PLUGIN_ID}.cli-worker (passing engine in the task brief) with workspaceIsolation='worktree' where appropriate. ` +
           `Use ${buildPluginToolName(PLUGIN_ID, "start")} auto-subscribed waitRef (or ${buildPluginToolName(PLUGIN_ID, "wait")}) with Task({ action: 'wait', targets: [waitRef] }) for durable non-blocking push wake without polling timeouts or slot burn. ` +
           `Use ${buildPluginToolName(PLUGIN_ID, "handoff")} when transferring accumulated context across engines (for example, handing off a plan or partial investigation from Claude/Antigravity to Codex, or switching off an engine missing a needed capability). ` +
           `Use ${buildPluginToolName(PLUGIN_ID, "fork")} when exploring alternative implementation paths from a specific turn without mutating the primary session trajectory. ` +
-          `Use SessionMessage / SessionControl to steer workers mid-run, monitor shared status with ${buildPluginToolName(PLUGIN_ID, "inspect")} / ${buildPluginToolName(PLUGIN_ID, "read")}, never fabricate unsupported capabilities, and verify real integrated files and tests before reporting completion.`
+          `Use SessionControl (action:'message' or lifecycle actions) to steer workers mid-run, monitor shared status with ${buildPluginToolName(PLUGIN_ID, "inspect")} / ${buildPluginToolName(PLUGIN_ID, "read")}, never fabricate unsupported capabilities, and verify real integrated files and tests before reporting completion.`
       }
     ],
     contributes: {

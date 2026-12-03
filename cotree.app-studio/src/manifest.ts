@@ -34,7 +34,7 @@ const tool = (name: string, description: string, inputSchema: unknown, permissio
 export function createManifest() {
   return {
     manifestVersion: 4, sdk: { apiVersion: 1, requiredCapabilities: ["files.read", "files.write", "files.list", "tools.call", "artifacts.create", "sessions.invoke", "tasks.submit", "tasks.read", "tasks.cancel", "process.execute"] },
-    id: PLUGIN_ID, name: "全栈应用开发", version: "0.1.1",
+    id: PLUGIN_ID, name: "全栈应用开发", version: "0.1.2",
     description: "一句需求启动 Group 全栈开发：参考研究、接口录制、代码资源分析、业务契约、用户端/后端/管理端、真实联调与交付。",
     minKernelVersion: "0.1.319", entry: "dist/index.mjs",
     presentation: { icon: "assets/icon.svg", readme: "README.md" },
@@ -43,7 +43,7 @@ export function createManifest() {
         maxCapabilityOutputBytes: 4194304, maxFileBytes: 1048576, maxStdoutBytes: 4194304, maxStorageBytes: 65536 } },
     capabilities: { tools: true, skills: true, agents: true, services: true, evals: true },
     permissions: { filesystem: { read: ["."], write: writePaths }, shell: "none", browser: "none",
-      tools: ["SessionQuery", "SessionDelegate", "SessionMessage", "SessionControl", "SessionWorktree", "BrowserApi", "BrowserDevtools", buildPluginToolName(PLUGIN_ID, "run")],
+      tools: ["SessionQuery", "SessionMessage", "SessionControl", "SessionWorktree", "BrowserApi", "BrowserDevtools", buildPluginToolName(PLUGIN_ID, "run")],
       artifacts: ["create", "read"], tasks: ["submit", "read", "wait", "cancel", "progress"],
       nativeExecutables: ["node"], processEnvironment: ["PORT", "HOST"], services: ["preview"], hostCapabilities: ["tool.capability"] },
     nativeExecutables: [{ id: "node", source: "system", command: "node", argumentPolicy: { mode: "exact", allowed: PROJECT_SCRIPTS.map(script => ["--run", script]) } }],
