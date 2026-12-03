@@ -1,5 +1,7 @@
 # CoTree Browser Use
 
+Deprecated for new installations. Use the built-in browser provider and ControlScript. New direct installations default to disabled. Existing explicitly enabled installations can keep their SDK binding until migrated. To roll back, enable the verified package and grant the exact installed digest.
+
 The official direct browser-use plugin. It uses the existing CoTree plugin broker and `PluginBrowserClient`; it does not start an MCP server or expose credentials to plugin code.
 
 `ControlScript` is the Agent entry point for browser actions. It keeps handles, observation boundaries, checkpoints, and receipts in one host-owned session. The `BrowserUse` broker adapter is host/integration-only (`agentExposure: never`) and does not add a second Agent tool.

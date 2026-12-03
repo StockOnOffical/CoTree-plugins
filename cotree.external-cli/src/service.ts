@@ -6909,7 +6909,9 @@ export default defineService({
         let output: Record<string, unknown>;
         switch (toolName) {
           case "inspect":
-            output = await handleInspect(toolInput, context, { allowStale: false });
+            output = toolInput.view === "nativeSessions"
+              ? await handleListNativeSessions(toolInput, context)
+              : await handleInspect(toolInput, context, { allowStale: false });
             break;
           case "start":
             output = await handleStart(toolInput, caller, context);

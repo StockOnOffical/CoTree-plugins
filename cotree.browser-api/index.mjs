@@ -2,6 +2,9 @@ import { workflowOperation } from "./workflow.mjs";
 export default {
   tools: {
     async manage(input, context) {
+      return { ok: true, output: await workflowOperation(input, context) };
+    },
+    async panel(input, context) {
       if (input.action.startsWith("workflow.") || input.action.startsWith("selection.")) return { ok: true, output: await workflowOperation(input, context) };
       try { return { ok: true, output: await context.tools.call("BrowserApi", input) }; }
       catch (error) {

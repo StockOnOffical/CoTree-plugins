@@ -48,7 +48,7 @@ description: 直接托管并控制全部 9 个外部 Agent CLI（Codex、Claude 
 10. `PluginCoTreeExternalCliCompact`：触发原生上下文压缩（Codex `thread/compact/start` / Claude `/compact`）；不支持的引擎返回显式 `unsupported: true` 与 `alternatives: ["handoff", "fork"]`。
 11. `PluginCoTreeExternalCliUndoTurn`：撤回指定轮次；`revertFiles: true` 还原隐藏 Git 检查点。在主工作区（非独立 worktree）回滚磁盘文件必须显式传 `forceRevertFiles: true`。
 12. `PluginCoTreeExternalCliQueue`：管理等待队列，完整支持 `add` / `edit` / `remove` / `clear` / `resume` / `promote` 6 种动作及 `attachments`。
-13. `PluginCoTreeExternalCliListNativeSessions`：列出本地引擎发现的原生会话（Codex threads / 活跃 ACP sessions）。
+13. `PluginCoTreeExternalCliInspect({view:"nativeSessions", engine, limit})`：列出本地引擎发现的原生会话（Codex threads / 活跃 ACP sessions）。
 14. `PluginCoTreeExternalCliImportNative`：按 `engine` + `externalSessionId` 导入原生会话到 CoTree 控制面（默认自动恢复）。
 
 ## 严禁伪造能力

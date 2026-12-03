@@ -1,4 +1,4 @@
-# 外部 Agent CLI 管理器 (`cotree.external-cli` v0.8.5)
+# 外部 Agent CLI 管理器 (`cotree.external-cli` v0.8.6)
 
 以非入侵 CoTree 核心的方式，通过 CoTree Plugin SDK (`manifestVersion: 4`, Service Runtime + `workspaceScope: "control"` + `outputPolicy: "rolling"` + `processEnvironmentInherit` + `session.wake`) 统一托管全部 9 个外部 Agent CLI（**Codex CLI**、**Claude Code CLI**、**Antigravity CLI (`agy`)**、**Gemini CLI**、**OpenCode**、**Qwen Code**、**Kiro CLI**、**Goose**、**自定义 ACP**）及白名单内可选本地 CLI（`aider`/`cline`/`cursor-agent`/`copilot`/`amp`/`droid`）的完整生命周期，并提供**双视图可视化控制面**（右侧 Sidecar 态势栏 + 主画布全屏 Transcript 会话详情页）。
 
@@ -72,9 +72,9 @@
 | `goose` | `goose` | `acp.v1-v2.jsonrpc` | 自动降级 `queue` | 支持 | 支持 | 便携交接 / Git 检查点 | `unsupported` / `unsupported` |
 | `acp` | `acp-agent`（可覆盖） | `acp.v1-v2.jsonrpc` | 自动降级 `queue` | 支持 | 支持 | 原生 Fork / Git 检查点 | 支持 / `unsupported` |
 
-## Agent 工具列表（14 个）
+## Agent 工具列表（13 个代理可见 + 1 个兼容入口）
 
-`inspect`、`start`、`wait`、`steer`、`respond`、`stop`、`read`、`handoff`、`fork`、`compact`、`undoTurn`、`queue`、`listNativeSessions`、`importNative`。
+`inspect`、`start`、`wait`、`steer`、`respond`、`stop`、`read`、`handoff`、`fork`、`compact`、`undoTurn`、`queue`、`importNative`。代理使用 `inspect({view:"nativeSessions",engine,limit})` 列出可导入的会话；旧 `listNativeSessions` 入口供宿主兼容。默认 inspect 仍返回托管清单。
 
 ## 视图控制面
 

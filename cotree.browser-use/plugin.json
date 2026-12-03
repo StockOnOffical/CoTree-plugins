@@ -2,8 +2,9 @@
   "manifestVersion": 3,
   "id": "cotree.browser-use",
   "name": "CoTree Browser Use",
-  "version": "1.2.0",
-  "description": "CoTree's direct browser-use plugin. It exposes the browser SDK through the existing broker and does not require MCP.",
+  "version": "1.2.1",
+  "deprecated": true,
+  "description": "Deprecated compatibility package. CoTree's direct browser-use plugin. It exposes the browser SDK through the existing broker and does not require MCP.",
   "minKernelVersion": "0.1.0",
   "entry": "index.mjs",
   "execution": {

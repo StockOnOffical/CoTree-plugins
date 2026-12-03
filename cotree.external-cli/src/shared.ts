@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "cotree.external-cli";
-export const PLUGIN_VERSION = "0.8.5";
+export const PLUGIN_VERSION = "0.8.6";
 export const SERVICE_ID = "cli-runner";
 
 export type CliEngine =

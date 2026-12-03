@@ -517,10 +517,12 @@ export function createManifest() {
       }
     ],
     tools: [
-      tool(
+      { ...tool(
         "inspect",
-        "Inspect locally installed external agent CLIs across all 9 engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp), their binary/version/auth preflight status, interactive capabilities & unsupported lists, dynamically discovered per-CLI model catalogs, saved preferences, resource quotas, and all CoTree-managed CLI sessions in this workspace control plane. For single-session tasks, call this and PluginCoTreeExternalCliStart directly from the main session via ToolSearch instead of spawning a wrapper child agent.",
-        schema({
+        "Inspect locally installed external agent CLIs across all 9 engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp), their binary/version/auth preflight status, interactive capabilities & unsupported lists, dynamically discovered per-CLI model catalogs, saved preferences, resource quotas, and all CoTree-managed CLI sessions in this workspace control plane. Use view=nativeSessions to list native provider sessions available for import. For single-session tasks, call this and PluginCoTreeExternalCliStart directly from the main session via ToolSearch instead of spawning a wrapper child agent.",
+        { ...schema({
+          view: { const: "nativeSessions", description: "List native CLI sessions instead of the managed inventory." },
+          limit: { type: "integer", minimum: 1, maximum: 100, description: "Native sessions per engine (default 25)." },
           includeHistory: {
             type: "boolean",
             description: "Include persisted historical CoTree-managed sessions from checkpoints (default true)."
@@ -534,9 +536,10 @@ export function createManifest() {
             description: "Bypass the model catalog cache and re-probe live CLI models."
           },
           engine: engineProp
-        }),
+        }), dependencies: { limit: ["view"] }, if: { required: ["view"] },
+          then: { not: { anyOf: ["includeHistory", "includeModels", "refreshModels"].map(key => ({ required: [key] })) } } },
         { riskLevel: "low", idempotent: true, timeoutMs: 45_000 }
-      ),
+      ), discovery: { intents: ["list native CLI sessions", "discover native provider sessions", "inspect managed CLI engines"] } },
       tool(
         "start",
         "Start a managed external agent CLI session across all 9 supported engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp) directly from the current session or Group worktree. Returns cliSessionId, status, and (when called from an Agent Run with autoSubscribe enabled, the default) an event-push subscriptionId + waitRef immediately so you can durably park with Task({ action: 'wait', targets: [waitRef] }) or let standalone sessions auto-wake with zero blocking polling. Call inspect first when choosing a non-default model ID or checking engine availability.",
@@ -929,7 +932,7 @@ export function createManifest() {
           permissions: [{ name: "process.exec" }]
         }
       ),
-      tool(
+      { ...tool(
         "listNativeSessions",
         "List native provider sessions discovered from local CLI engines (e.g., Codex threads or active ACP sessions) that can be imported via importNative.",
         schema({
@@ -942,14 +945,14 @@ export function createManifest() {
           }
         }),
         { riskLevel: "low", idempotent: true, timeoutMs: 45_000 }
-      ),
+      ), agentExposure: "never" },
       tool(
         "importNative",
         "Import an existing external CLI native session ID into CoTree's managed session control plane, optionally auto-resuming it.",
         schema(
           {
             engine: engineProp,
-            externalSessionId: { ...shortStr, description: "Native thread/session ID returned by listNativeSessions." },
+            externalSessionId: { ...shortStr, description: "Native thread/session ID returned by inspect with view=nativeSessions." },
             title: { ...shortStr, description: "Optional display label for the imported managed session." },
             model: { ...shortStr, description: "Optional model override when resuming." },
             autoResume: {

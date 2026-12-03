@@ -1,5 +1,7 @@
 # CoTree 全栈应用开发
 
+Agent 使用 Journey 的 start 提交项目脚本，使用返回的 taskRef 查看原任务。Run 仅供宿主在该插件已获授权的任务中执行。Environment 的 script 只接受预览脚本。
+
 原生插件 `cotree.app-studio`，SDK 0.14 / API 1，CoTree 0.1.319+。把一句需求交给原 Group Session，持续完成参考研究、业务规则、契约、用户端、后端、管理端、联调与交付。模型负责理解和开发，插件提供可调用的项目、证据、进程和协作能力。
 
 ## 使用

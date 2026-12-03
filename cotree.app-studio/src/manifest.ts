@@ -1,7 +1,7 @@
 import { buildPluginToolName } from "@cotree/plugin-sdk";
 import { TEAM } from "./coordination.js";
 import { CAPTURE_ACTIONS, NETWORK_ACTIONS } from "./capture.js";
-import { PROJECT_SCRIPTS } from "./execution.js";
+import { PREVIEW_SCRIPTS, PROJECT_SCRIPTS } from "./execution.js";
 import { PLUGIN_ID } from "./shared.js";
 
 const str = { type: "string", minLength: 1, maxLength: 8000 };
@@ -34,7 +34,7 @@ const tool = (name: string, description: string, inputSchema: unknown, permissio
 export function createManifest() {
   return {
     manifestVersion: 4, sdk: { apiVersion: 1, requiredCapabilities: ["files.read", "files.write", "files.list", "tools.call", "artifacts.create", "sessions.invoke", "tasks.submit", "tasks.read", "tasks.cancel", "process.execute"] },
-    id: PLUGIN_ID, name: "全栈应用开发", version: "0.1.0",
+    id: PLUGIN_ID, name: "全栈应用开发", version: "0.1.1",
     description: "一句需求启动 Group 全栈开发：参考研究、接口录制、代码资源分析、业务契约、用户端/后端/管理端、真实联调与交付。",
     minKernelVersion: "0.1.319", entry: "dist/index.mjs",
     presentation: { icon: "assets/icon.svg", readme: "README.md" },
@@ -56,11 +56,12 @@ export function createManifest() {
       tool("references", "Record source provenance and a file hash, inventory authorized code/resources, or inspect a version-3 source map in bounded pages. Does not execute source or certify inferred business rules.", schema({ action: actions("record", "inventory", "source-map"), projectPath, path: projectPath, id: str, source: request, notes: str, offset: { type: "integer", minimum: 0 } }, ["action"])),
       tool("capture", "Capture business interactions through original BrowserApi recording and BrowserDevtools network reads, or import HAR structure without header/body values. request contains original input fields. capture.start/mark/pause/resume/stop REQUIRE a stable request.requestId (letters/digits/-/_, max128); reuse only for the identical command. Use observed targets and immutable refs; never replay writes to collect a body.", schema({ action: actions(...CAPTURE_ACTIONS, ...NETWORK_ACTIONS, "import-har"), request, path: projectPath, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 100 } }, ["action"]), [{ name: "file.read" }, { name: "tools.call" }]),
       tool("contract", "Check a JSON OpenAPI 3 contract's local references, operation IDs and product rule/journey links. Returns actual diagnostics and an artifact; not a full standard validator or business certification.", schema({ projectPath, path: projectPath, specPath: projectPath }), [{ name: "file.read" }]),
-      { ...tool("environment", "Start/read/stop declared project dev/preview scripts through the original Service and ManagedProcessManager. Copy processId/cursors from receipts; admission is not readiness. Preview expires with service/host lifetime.", schema({ action: actions("inspect", "start", "list", "read", "stop"), projectPath, script: actions(...PROJECT_SCRIPTS), requestKey,
+      { ...tool("environment", "Start/read/stop declared project dev/preview scripts through the original Service and ManagedProcessManager. Copy processId/cursors from receipts; admission is not readiness. Preview expires with service/host lifetime.", schema({ action: actions("inspect", "start", "list", "read", "stop"), projectPath, script: actions(...PREVIEW_SCRIPTS), requestKey,
         processId: str, port: { type: "integer", minimum: 1024, maximum: 65535 }, cursor: request, maxBytes: { type: "integer", minimum: 1024, maximum: 65536 } }, ["action"]), process), service: { id: "preview", method: "environment" } },
-      tool("journey", "Submit/read/cancel original host Tasks running declared build/test/migration scripts. Inspect retained output and test coverage; successful submission or exit alone does not prove an application works.", schema({ action: actions("start", "read", "list", "events", "cancel"), projectPath, script: actions(...PROJECT_SCRIPTS), requestKey, taskRef: str,
+      { ...tool("journey", "Submit/read/cancel original host Tasks running declared build/test/migration scripts. Inspect retained output and test coverage; successful submission or exit alone does not prove an application works.", schema({ action: actions("start", "read", "list", "events", "cancel"), projectPath, script: actions(...PROJECT_SCRIPTS), requestKey, taskRef: str,
         timeoutMs: { type: "integer", minimum: 1000, maximum: 240000 }, afterSeq: { type: "integer", minimum: 0 } }, ["action"]), process),
-      tool("run", "Finite project script executor used by Journey.start. Runs node --run with declared arguments through the original managed process owner; returns exact exit/log evidence and an artifact.", schema({ projectPath, script: actions(...PROJECT_SCRIPTS), requestKey, timeoutMs: { type: "integer", minimum: 1000, maximum: 240000 } }, ["script", "requestKey"]), process),
+        discovery: { intents: ["run project tests", "build project", "inspect project test results"] } },
+      { ...tool("run", "Finite project script executor used by Journey.start. Runs node --run with declared arguments through the original managed process owner; returns exact exit/log evidence and an artifact.", schema({ projectPath, script: actions(...PROJECT_SCRIPTS), requestKey, timeoutMs: { type: "integer", minimum: 1000, maximum: 240000 } }, ["script", "requestKey"]), process), agentExposure: "never" },
       tool("delivery", "Create a delivery snapshot from the coordinator assessment and original Task observations. Keep scope, versions, URLs, startup instructions and remaining work in assessment. Does not certify model claims.", schema({ projectPath, assessment: request, taskRefs: { type: "array", items: str, maxItems: 24 } }, ["assessment"]))
     ],
     skills: Object.entries(skillDescriptions).map(([name, description]) => ({ name: `${PLUGIN_ID}.${name}`, description, path: `skills/${name}/SKILL.md`, disableModelInvocation: false })),

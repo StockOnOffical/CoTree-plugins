@@ -11,7 +11,7 @@ description: 理解用户附加的浏览器操作流程或 API 选择，使用�
 
 使用 `PluginCoTreeBrowserApiManage` 的 `selection.get`，原样传入附件 reader.input 的 selectionId、revision 和 digest。读取失败时说明缺少的版本、插件或录制资产；不改用最新流程、不凭摘要假装读过正文。
 
-返回 workflow.data 含 captureId、throughSequence、edits、variables、expectedOutput，selection.data.selection 指定整个流程、step IDs 或 request IDs。用 `capture.read` 游标按需读取事件，限于 throughSequence。每页最多 100 条；原始动作、标记、请求和结果以 sequence 关联。`request_result.requestId` 归属原始请求，与返回先后无关。没有请求结果不代表成功。
+返回 workflow.data 含 captureId、throughSequence、edits、variables、expectedOutput，selection.data.selection 指定整个流程、step IDs 或 request IDs。内置 `BrowserApi` 负责录制、样本和 API 目录操作。用它的 `capture.read` 游标按需读取事件，限于 throughSequence。每页最多 100 条；原始动作、标记、请求和结果以 sequence 关联。`request_result.requestId` 归属原始请求，与返回先后无关。没有请求结果不代表成功。
 
 工作台默认按动作时间附近 3 秒内的请求形成候选步骤；手动 mark 区间、edits 的 rename/merge/split/move/assign/hide/expect 是用户整理记录。按这些编辑理解选择；时间接近不证明请求由该动作触发。步骤合并后保留目标步骤 ID，拆分后新步骤 ID 为首个动作 ID；move 将步骤放到 targetId 前。hide 是视图折叠，不能从中推导操作无须执行。有歧义或缺少被选事件时继续读取相关页，仍不明确则说明缺失。
 
