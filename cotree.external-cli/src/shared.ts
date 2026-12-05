@@ -241,6 +241,42 @@ export type CliTranscriptTurn = {
   blocks: CliTranscriptBlock[];
 };
 
+export type CliColdTurnPageMeta = {
+  pageIndex: number;
+  key: string;
+  firstTurnIndex: number;
+  lastTurnIndex: number;
+  turnCount: number;
+  bytes: number;
+  blockIds: string[];
+};
+
+export type CliColdBlockRef = {
+  pageKey: string;
+  turnIndex: number;
+  totalTextChars: number;
+  bytes: number;
+};
+
+export type CliStorageTruncationInfo = {
+  truncated: boolean;
+  reason: "storage_quota_exceeded" | "storage_unavailable";
+  droppedTurnRanges: Array<{ fromTurnIndex: number; toTurnIndex: number }>;
+  droppedBlockCount: number;
+  storageQuotaBytes: number;
+  diagnosticMessage: string;
+  updatedAt: string;
+};
+
+export type CliSessionColdHistoryMeta = {
+  totalTurnCount: number;
+  maxTurnIndex: number;
+  nextPageIndex: number;
+  coldPages: CliColdTurnPageMeta[];
+  coldBlockIndex: Record<string, CliColdBlockRef>;
+  truncation?: CliStorageTruncationInfo;
+};
+
 export type CliSessionSummary = {
   cliSessionId: string;
   engine: CliEngine;
@@ -282,6 +318,7 @@ export type CliSessionSummary = {
   lastError?: string;
   forkedFromSessionId?: string;
   handoffFromEngine?: CliEngine;
+  historyTruncation?: CliStorageTruncationInfo;
 };
 
 export type CliRailSessionSummary = Omit<CliSessionSummary, "lastAssistantText"> & {
@@ -294,6 +331,7 @@ export type CliSessionTranscript = {
   turns: CliTranscriptTurn[];
   hasOlderTurns?: boolean;
   oldestTurnIndex?: number;
+  historyTruncation?: CliStorageTruncationInfo;
   queue?: CliQueuedMessage[];
   events: CliTimelineEvent[];
   rawTail?: {
@@ -348,6 +386,10 @@ export type CliPersistedSessionRecord = {
   endedAt?: string;
   exitCode?: number;
   signal?: string;
+  executionSettled?: boolean;
+  processId?: string;
+  activeTurnId?: string;
+  pendingInterventions?: CliPendingIntervention[];
   lastAssistantText: string;
   lastActivitySummary: string;
   lastError?: string;
@@ -357,6 +399,8 @@ export type CliPersistedSessionRecord = {
   forkedFromSessionId?: string;
   handoffFromEngine?: CliEngine;
   turns: CliTranscriptTurn[];
+  turnsColdOnDisk?: boolean;
+  coldHistory?: CliSessionColdHistoryMeta;
 };
 
 export type CliNativeSessionEntry = {
@@ -940,9 +984,12 @@ export type ExternalCliRuntimeSettings = {
   extraEnvAllowlist: string[];
   defaultPermissionMode: CliPermissionMode;
   acpSilenceTimeoutMs: number;
+  interactiveIdleTimeoutMs: number;
   historyLimits: {
     maxSessions: number;
     maxTurnsPerSession: number;
+    hotWindowTurns: number;
+    maxHotHistoryBytes: number;
   };
   acpCommandOverride: string;
   customCliAllowlist: string[];
@@ -953,9 +1000,12 @@ export const DEFAULT_EXTERNAL_CLI_SETTINGS: ExternalCliRuntimeSettings = {
   extraEnvAllowlist: [],
   defaultPermissionMode: "full_access",
   acpSilenceTimeoutMs: 900_000,
+  interactiveIdleTimeoutMs: 1_500_000,
   historyLimits: {
     maxSessions: 48,
-    maxTurnsPerSession: 64
+    maxTurnsPerSession: 64,
+    hotWindowTurns: 16,
+    maxHotHistoryBytes: 16 * 1024 * 1024
   },
   acpCommandOverride: "",
   customCliAllowlist: []
@@ -993,6 +1043,18 @@ export function parseExternalCliSettings(raw: unknown): ExternalCliRuntimeSettin
     typeof rec.acpSilenceTimeoutMs === "number" && Number.isFinite(rec.acpSilenceTimeoutMs)
       ? Math.max(60_000, Math.min(3_600_000, Math.floor(rec.acpSilenceTimeoutMs)))
       : DEFAULT_EXTERNAL_CLI_SETTINGS.acpSilenceTimeoutMs;
+  const rawIdleMs =
+    typeof rec.interactiveIdleTimeoutMs === "number" && Number.isFinite(rec.interactiveIdleTimeoutMs)
+      ? Math.floor(rec.interactiveIdleTimeoutMs)
+      : (() => {
+          const envVal = process.env.COTREE_EXTERNAL_CLI_INTERACTIVE_IDLE_MS;
+          if (envVal !== undefined && envVal.trim() !== "") {
+            const parsed = Number(envVal);
+            if (Number.isFinite(parsed)) return Math.floor(parsed);
+          }
+          return DEFAULT_EXTERNAL_CLI_SETTINGS.interactiveIdleTimeoutMs;
+        })();
+  const interactiveIdleTimeoutMs = rawIdleMs <= 0 ? 0 : Math.max(100, Math.min(7_200_000, rawIdleMs));
   const rawHist =
     rec.historyLimits && typeof rec.historyLimits === "object" && !Array.isArray(rec.historyLimits)
       ? (rec.historyLimits as Record<string, unknown>)
@@ -1005,6 +1067,30 @@ export function parseExternalCliSettings(raw: unknown): ExternalCliRuntimeSettin
     typeof rawHist.maxTurnsPerSession === "number" && Number.isFinite(rawHist.maxTurnsPerSession)
       ? Math.max(1, Math.min(500, Math.floor(rawHist.maxTurnsPerSession)))
       : DEFAULT_EXTERNAL_CLI_SETTINGS.historyLimits.maxTurnsPerSession;
+  const rawHotWindow =
+    typeof rawHist.hotWindowTurns === "number" && Number.isFinite(rawHist.hotWindowTurns)
+      ? Math.floor(rawHist.hotWindowTurns)
+      : (() => {
+          const envVal = process.env.COTREE_EXTERNAL_CLI_HOT_WINDOW_TURNS;
+          if (envVal !== undefined && envVal.trim() !== "") {
+            const parsed = Number(envVal);
+            if (Number.isFinite(parsed)) return Math.floor(parsed);
+          }
+          return DEFAULT_EXTERNAL_CLI_SETTINGS.historyLimits.hotWindowTurns;
+        })();
+  const hotWindowTurns = Math.max(2, Math.min(200, rawHotWindow));
+  const rawHotBytes =
+    typeof rawHist.maxHotHistoryBytes === "number" && Number.isFinite(rawHist.maxHotHistoryBytes)
+      ? Math.floor(rawHist.maxHotHistoryBytes)
+      : (() => {
+          const envVal = process.env.COTREE_EXTERNAL_CLI_MAX_HOT_HISTORY_BYTES;
+          if (envVal !== undefined && envVal.trim() !== "") {
+            const parsed = Number(envVal);
+            if (Number.isFinite(parsed)) return Math.floor(parsed);
+          }
+          return DEFAULT_EXTERNAL_CLI_SETTINGS.historyLimits.maxHotHistoryBytes;
+        })();
+  const maxHotHistoryBytes = Math.max(16 * 1024, Math.min(128 * 1024 * 1024, rawHotBytes));
   const acpCommandOverride =
     typeof rec.acpCommandOverride === "string" ? rec.acpCommandOverride.trim().slice(0, 128) : "";
   const customCliAllowlist = Array.isArray(rec.customCliAllowlist)
@@ -1018,9 +1104,12 @@ export function parseExternalCliSettings(raw: unknown): ExternalCliRuntimeSettin
     extraEnvAllowlist,
     defaultPermissionMode,
     acpSilenceTimeoutMs,
+    interactiveIdleTimeoutMs,
     historyLimits: {
       maxSessions,
-      maxTurnsPerSession
+      maxTurnsPerSession,
+      hotWindowTurns,
+      maxHotHistoryBytes
     },
     acpCommandOverride,
     customCliAllowlist
@@ -1161,6 +1250,19 @@ export function isDiagnosticTracingStderrLine(line: string): boolean {
   const cleaned = stripAnsi(line).trim();
   if (!cleaned) return true;
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\b/.test(cleaned);
+}
+
+export function isCliSessionStatus(value: unknown): value is CliSessionStatus {
+  return (
+    value === "starting" ||
+    value === "running" ||
+    value === "needs_intervention" ||
+    value === "idle" ||
+    value === "interrupting" ||
+    value === "stopped" ||
+    value === "exited" ||
+    value === "failed"
+  );
 }
 
 export function isTerminalCliStatus(status: CliSessionStatus): boolean {

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { defineService, type PluginServiceContext } from "@cotree/plugin-sdk/service";
+import { defineService, type PluginCheckpointBatchOp, type PluginCheckpointGuard, type PluginServiceContext } from "@cotree/plugin-sdk/service";
 import { createPluginSubscriptionWaitRef, type PluginJsonValue, type PluginUiJsonObject } from "@cotree/plugin-sdk";
 import {
   ALL_CLI_ENGINES,
@@ -21,6 +21,7 @@ import {
   isCliPermissionMode,
   isCliReasoningEffort,
   isCliServiceTier,
+  isCliSessionStatus,
   isDiagnosticTracingStderrLine,
   isFatalProcessReadError,
   isTerminalCliStatus,
@@ -53,12 +54,14 @@ import {
   type CliRailSessionSummary,
   type CliRunMode,
   type CliServiceTier,
+  type CliSessionColdHistoryMeta,
   type CliSessionStatus,
   type CliSessionSummary,
   type CliSessionTranscript,
   type CliSlashCommandInfo,
   type CliSteerStrategy,
   type CliStopMode,
+  type CliStorageTruncationInfo,
   type CliTimelineEvent,
   type CliTimelineEventType,
   type CliTranscriptBlock,
@@ -66,6 +69,22 @@ import {
   type CliTranscriptDelta,
   type CliTranscriptTurn
 } from "./shared.js";
+import {
+  CHECKPOINT_BLOCK_PAGE_PREFIX,
+  CHECKPOINT_TURN_PAGE_PREFIX,
+  ColdHistoryPageMissingError,
+  TURNS_PER_COLD_PAGE,
+  buildColdTurnPagePayload,
+  cloneColdHistory,
+  createEmptyColdHistory,
+  estimateJsonBytes,
+  extractStrictColdPageRefsFromRawManifest,
+  isStorageQuotaError,
+  makeColdBlockPageKey,
+  normalizeColdHistory,
+  recordColdTruncation,
+  type ColdTurnPagePayload
+} from "./history-paging.js";
 import {
   buildAntigravitySpawnArgs,
   buildAntigravityUserFrame,
@@ -127,12 +146,27 @@ const MAX_PERSISTED_SESSIONS = 48;
 const MAX_PERSISTED_TURNS = 64;
 const MAX_PERSISTED_BLOCKS_PER_TURN = 60;
 const MAX_PERSISTED_BLOCK_CHARS = 12_000;
+const MAX_COLD_PAGE_BYTES = 128 * 1024;
+const MAX_INLINE_MANIFEST_BYTES = 512 * 1024;
+const DEFAULT_MAX_LINE_BUFFER_BYTES = 8 * 1024 * 1024;
+const MAX_QUOTA_RECLAIM_ROUNDS = 24;
 const DEFAULT_TRANSCRIPT_TURN_WINDOW = 24;
 const ROLLING_LOG_WINDOW_BYTES = 16 * 1024 * 1024;
 const READ_PAGE_MAX_BYTES = 1_048_576;
 const NO_COLOR_ENV: Record<string, string> = { NO_COLOR: "1", CLICOLOR: "0", MISE_OFFLINE: "1" };
 const SSE_COALESCE_MS = 45;
 const PERSIST_DEBOUNCE_MS = 400;
+
+function effectiveMaxLineBufferBytes(): number {
+  const raw = process.env.COTREE_EXTERNAL_CLI_MAX_LINE_BUFFER_BYTES;
+  if (raw !== undefined && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(1_024, Math.min(32 * 1024 * 1024, Math.floor(parsed)));
+    }
+  }
+  return DEFAULT_MAX_LINE_BUFFER_BYTES;
+}
 
 type SessionRecord = {
   cliSessionId: string;
@@ -170,6 +204,7 @@ type SessionRecord = {
   completedTurns: number;
   events: CliTimelineEvent[];
   turns: CliTranscriptTurn[];
+  coldHistory: CliSessionColdHistoryMeta;
   blockIndex: Map<string, CliTranscriptBlock>;
   blockFullText: Map<string, string>;
   blockFullTextBytes: number;
@@ -191,12 +226,15 @@ type SessionRecord = {
   rawStderrTail: string;
   stdoutLineBuffer: string;
   stderrLineBuffer: string;
+  stdoutLineOverflowed?: boolean;
+  stderrLineOverflowed?: boolean;
   writeChain: Promise<void>;
-  opChain: Promise<void>;
   waiters: Set<() => void>;
   readerActive: boolean;
   emitTimer?: ReturnType<typeof setTimeout>;
   pendingEmitEvent?: CliTimelineEvent;
+  interactiveIdleTimer?: ReturnType<typeof setTimeout>;
+  interactiveIdleGeneration: number;
   deltaSeq: number;
   pendingDeltas: CliTranscriptDelta[];
   recentDeltas: Array<{ seq: number; delta: CliTranscriptDelta; bytes: number }>;
@@ -291,20 +329,46 @@ function parseAttachments(raw: unknown): CliAttachmentRef[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-function withSessionOperation<T>(session: SessionRecord, fn: () => Promise<T>): Promise<T> {
-  const prev = session.opChain.catch(() => undefined);
+const sessionMutationTails = new Map<string, Promise<void>>();
+
+function withSessionMutationGate<T>(cliSessionId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = (sessionMutationTails.get(cliSessionId) ?? Promise.resolve()).catch(() => undefined);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  session.opChain = prev.then(() => gate);
+  const nextTail = prev.then(() => gate);
+  sessionMutationTails.set(cliSessionId, nextTail);
   return prev.then(async () => {
     try {
       return await fn();
     } finally {
       release();
+      if (sessionMutationTails.get(cliSessionId) === nextTail) {
+        sessionMutationTails.delete(cliSessionId);
+      }
     }
   });
+}
+
+async function drainActiveSessionMutationGates(maxWaitMs = 5_000): Promise<void> {
+  const deadline = Date.now() + maxWaitMs;
+  while (sessionMutationTails.size > 0 && Date.now() < deadline) {
+    const remainingMs = Math.max(10, deadline - Date.now());
+    const pending = [...sessionMutationTails.values()];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remainingMs);
+          timer.unref?.();
+        })
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
 }
 
 function formatCliOperationError(engine: CliEngine, rawMessage: string): string {
@@ -417,7 +481,9 @@ let cachedEngineHydratedFromDisk = false;
 let inFlightEngineProbe: Promise<Record<string, unknown>> | undefined;
 
 const checkpointRevisions = new Map<string, number>();
+const quarantinedCorruptSessions = new Set<string>();
 let persistChain: Promise<void> = Promise.resolve();
+let prefsMutationChain: Promise<void> = Promise.resolve();
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 const dirtySessionIds = new Set<string>();
 let dirtyIndex = false;
@@ -700,6 +766,8 @@ function computeContextUsage(
 }
 
 function toSummary(session: SessionRecord): CliSessionSummary {
+  const coldTurnCount = session.coldHistory.coldPages.reduce((sum, p) => sum + p.turnCount, 0);
+  const turnCount = Math.max(session.coldHistory.totalTurnCount, coldTurnCount + session.turns.length);
   return {
     cliSessionId: session.cliSessionId,
     engine: session.engine,
@@ -729,7 +797,7 @@ function toSummary(session: SessionRecord): CliSessionSummary {
     executionSettled: session.executionSettled,
     truncatedLog: session.truncatedLog,
     latestSeq: session.nextSeq - 1,
-    turnCount: session.turns.length,
+    turnCount,
     queuedCount: session.queue.length,
     queuePaused: session.queuePaused,
     pendingInterventions: session.pendingInterventions.map((item) => ({ ...item })),
@@ -740,7 +808,8 @@ function toSummary(session: SessionRecord): CliSessionSummary {
     ...(session.totalCostUsd !== undefined ? { totalCostUsd: session.totalCostUsd } : {}),
     ...(session.lastError ? { lastError: session.lastError } : {}),
     ...(session.forkedFromSessionId ? { forkedFromSessionId: session.forkedFromSessionId } : {}),
-    ...(session.handoffFromEngine ? { handoffFromEngine: session.handoffFromEngine } : {})
+    ...(session.handoffFromEngine ? { handoffFromEngine: session.handoffFromEngine } : {}),
+    ...(session.coldHistory.truncation ? { historyTruncation: session.coldHistory.truncation } : {})
   };
 }
 
@@ -774,8 +843,21 @@ function computeRailFingerprint(rail: CliRailSessionSummary): string {
   ]);
 }
 
+function isUnsettledRecoverablePersistedRecord(record: CliPersistedSessionRecord): boolean {
+  if (record.executionSettled === false) return true;
+  if (record.status === "needs_intervention" && (record.pendingInterventions?.length ?? 0) > 0) return true;
+  return false;
+}
+
 function historyToSummary(record: CliPersistedSessionRecord): CliSessionSummary {
-  const status: CliSessionStatus = isTerminalCliStatus(record.status) ? record.status : "exited";
+  const recoverable = isUnsettledRecoverablePersistedRecord(record);
+  const status: CliSessionStatus = recoverable
+    ? record.status
+    : isTerminalCliStatus(record.status)
+      ? record.status
+      : "exited";
+  const coldTurnCount = record.coldHistory?.coldPages.reduce((sum, p) => sum + p.turnCount, 0) ?? 0;
+  const turnCount = Math.max(record.coldHistory?.totalTurnCount ?? 0, coldTurnCount + record.turns.length);
   return {
     cliSessionId: record.cliSessionId,
     engine: record.engine,
@@ -783,7 +865,7 @@ function historyToSummary(record: CliPersistedSessionRecord): CliSessionSummary 
     origin: "history",
     status,
     ...(record.label ? { label: record.label } : {}),
-    processId: "settled-history",
+    processId: recoverable ? (record.processId ?? "") : "settled-history",
     executionWorkspace: record.executionWorkspace,
     cwdRelative: record.cwdRelative,
     isWorktree: record.isWorktree,
@@ -791,6 +873,7 @@ function historyToSummary(record: CliPersistedSessionRecord): CliSessionSummary 
     ...(record.ownerRunId ? { ownerRunId: record.ownerRunId } : {}),
     ...(record.ownerAgentId ? { ownerAgentId: record.ownerAgentId } : {}),
     ...(record.externalSessionId ? { externalSessionId: record.externalSessionId } : {}),
+    ...(recoverable && record.activeTurnId ? { activeTurnId: record.activeTurnId } : {}),
     ...(record.model ? { model: record.model } : {}),
     ...(record.reasoningEffort ? { reasoningEffort: record.reasoningEffort } : {}),
     permissionMode: record.permissionMode ?? mapApprovalPolicyToPermissionMode(record.approvalPolicy),
@@ -801,13 +884,13 @@ function historyToSummary(record: CliPersistedSessionRecord): CliSessionSummary 
     ...(record.endedAt ? { endedAt: record.endedAt } : {}),
     ...(record.exitCode !== undefined ? { exitCode: record.exitCode } : {}),
     ...(record.signal ? { signal: record.signal } : {}),
-    executionSettled: true,
+    executionSettled: !recoverable,
     truncatedLog: false,
     latestSeq: 0,
-    turnCount: record.turns.length,
+    turnCount,
     queuedCount: 0,
     queuePaused: false,
-    pendingInterventions: [],
+    pendingInterventions: recoverable ? (record.pendingInterventions ?? []).map((item) => ({ ...item })) : [],
     lastAssistantText: record.lastAssistantText,
     lastActivitySummary: record.lastActivitySummary || "历史托管会话",
     ...(record.totalUsage ? { totalUsage: record.totalUsage } : {}),
@@ -815,7 +898,8 @@ function historyToSummary(record: CliPersistedSessionRecord): CliSessionSummary 
     ...(record.totalCostUsd !== undefined ? { totalCostUsd: record.totalCostUsd } : {}),
     ...(record.lastError ? { lastError: record.lastError } : {}),
     ...(record.forkedFromSessionId ? { forkedFromSessionId: record.forkedFromSessionId } : {}),
-    ...(record.handoffFromEngine ? { handoffFromEngine: record.handoffFromEngine } : {})
+    ...(record.handoffFromEngine ? { handoffFromEngine: record.handoffFromEngine } : {}),
+    ...(record.coldHistory?.truncation ? { historyTruncation: record.coldHistory.truncation } : {})
   };
 }
 
@@ -824,11 +908,19 @@ function projectBlockForWire(
   block: CliTranscriptBlock,
   maxTextChars = WIRE_BLOCK_OMIT_THRESHOLD
 ): CliTranscriptBlock {
-  const fullLen = session?.blockFullText.get(block.id)?.length ?? block.text.length;
+  const coldLen = session?.coldHistory.coldBlockIndex[block.id]?.totalTextChars ?? 0;
+  const fullLen = Math.max(
+    session?.blockFullText.get(block.id)?.length ?? 0,
+    block.totalTextChars ?? 0,
+    coldLen,
+    block.text.length
+  );
   const heavyKind = block.kind === "command" || block.kind === "file_change" || block.kind === "tool";
   const wireMeta = compactRecordForWire(block.meta, MAX_WIRE_META_JSON_BYTES);
   const clonedMeta = wireMeta ? { ...wireMeta } : undefined;
-  const needsTrunc = (heavyKind && block.text.length > maxTextChars) || block.text.length > Math.max(maxTextChars, MAX_BLOCK_TEXT_CHARS);
+  const needsTrunc =
+    (heavyKind && block.text.length > maxTextChars) ||
+    block.text.length > Math.max(maxTextChars, MAX_BLOCK_TEXT_CHARS);
   if (needsTrunc) {
     return {
       ...block,
@@ -852,20 +944,28 @@ function projectTurnForWire(session: SessionRecord | undefined, turn: CliTranscr
   };
 }
 
-function compactTurnsForCheckpoint(turns: CliTranscriptTurn[]): CliTranscriptTurn[] {
-  const maxTurns = runtimeSettings.historyLimits.maxTurnsPerSession;
-  return turns.slice(-maxTurns).map((turn) => ({
+function cloneTurnsDeep(turns: readonly CliTranscriptTurn[]): CliTranscriptTurn[] {
+  return turns.map((turn) => ({
     ...turn,
-    prompt: truncateText(turn.prompt, 4_000),
-    blocks: turn.blocks.slice(-MAX_PERSISTED_BLOCKS_PER_TURN).map((block) => ({
+    ...(turn.attachments ? { attachments: turn.attachments.map((a) => ({ ...a })) } : {}),
+    ...(turn.checkpoint ? { checkpoint: { ...turn.checkpoint } } : {}),
+    blocks: turn.blocks.map((block) => ({
       ...block,
-      title: truncateText(block.title, 280),
-      text: truncateText(block.text, MAX_PERSISTED_BLOCK_CHARS)
+      ...(block.meta ? { meta: { ...block.meta } } : {})
     }))
   }));
 }
 
 function toPersisted(session: SessionRecord): CliPersistedSessionRecord {
+  const coldHistory = cloneColdHistory(session.coldHistory);
+  const coldTurnCount = coldHistory.coldPages.reduce((sum, p) => sum + p.turnCount, 0);
+  coldHistory.totalTurnCount = Math.max(coldHistory.totalTurnCount, coldTurnCount + session.turns.length);
+  for (const turn of session.turns) {
+    if (turn.turnIndex > coldHistory.maxTurnIndex) coldHistory.maxTurnIndex = turn.turnIndex;
+  }
+  const hasUnsettledState =
+    !session.executionSettled ||
+    (session.status === "needs_intervention" && session.pendingInterventions.length > 0);
   return {
     cliSessionId: session.cliSessionId,
     engine: session.engine,
@@ -892,6 +992,12 @@ function toPersisted(session: SessionRecord): CliPersistedSessionRecord {
     ...(session.endedAt ? { endedAt: session.endedAt } : {}),
     ...(session.exitCode !== undefined ? { exitCode: session.exitCode } : {}),
     ...(session.signal ? { signal: session.signal } : {}),
+    executionSettled: session.executionSettled,
+    ...(hasUnsettledState && session.processId ? { processId: session.processId } : {}),
+    ...(hasUnsettledState && session.activeTurnId ? { activeTurnId: session.activeTurnId } : {}),
+    ...(session.pendingInterventions.length > 0
+      ? { pendingInterventions: session.pendingInterventions.map((item) => ({ ...item })) }
+      : {}),
     lastAssistantText: truncateText(session.lastAssistantText || session.currentTurnAssistantText, 4000),
     lastActivitySummary: truncateText(session.lastActivitySummary, 300),
     ...(session.lastError ? { lastError: truncateText(session.lastError, 1000) } : {}),
@@ -900,29 +1006,1181 @@ function toPersisted(session: SessionRecord): CliPersistedSessionRecord {
     ...(session.totalCostUsd !== undefined ? { totalCostUsd: session.totalCostUsd } : {}),
     ...(session.forkedFromSessionId ? { forkedFromSessionId: session.forkedFromSessionId } : {}),
     ...(session.handoffFromEngine ? { handoffFromEngine: session.handoffFromEngine } : {}),
-    turns: compactTurnsForCheckpoint(session.turns)
+    turns: cloneTurnsDeep(session.turns),
+    turnsColdOnDisk: session.turns.length === 0 && coldHistory.coldPages.length > 0,
+    coldHistory
   };
 }
 
 // ============================================================================
-// Multi-key Checkpoints Persistence (H2)
+// Atomic Multi-Key Checkpoints Persistence + Lossless Cold Paging (OPT-04)
 // ============================================================================
 
-async function writeCheckpointKey(ctx: PluginServiceContext, key: string, value: unknown): Promise<void> {
+type ColdBlockPagePayload = {
+  version: 1;
+  cliSessionId: string;
+  blockId: string;
+  turnIndex: number;
+  text: string;
+};
+
+type SessionCommitPlan = {
+  persistedRecord: CliPersistedSessionRecord;
+  newPages: Map<string, PluginJsonValue>;
+  obsoletePageKeys: string[];
+  nextHotTurns: CliTranscriptTurn[];
+  nextColdHistory: CliSessionColdHistoryMeta;
+  newColdTurnPageKeys: string[];
+};
+
+function isControlStateConflictError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === "CONTROL_STATE_CONFLICT") return true;
+  const msg = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? "");
+  return /CONTROL_STATE_CONFLICT|revision conflict|concurrently modified/i.test(msg);
+}
+
+function makeConflictError(message: string): Error & { code: "CONTROL_STATE_CONFLICT" } {
+  return Object.assign(new Error(`CONTROL_STATE_CONFLICT: ${message}`), {
+    code: "CONTROL_STATE_CONFLICT" as const
+  });
+}
+
+function makeCorruptManifestError(cliSessionId: string, reason: string): Error & { code: "EXTERNAL_CLI_MANIFEST_CORRUPT" } {
+  return Object.assign(
+    new Error(
+      `EXTERNAL_CLI_MANIFEST_CORRUPT: Persisted manifest for session '${cliSessionId}' failed strict validation (${reason}). Quarantined to protect cold history pages.`
+    ),
+    { code: "EXTERNAL_CLI_MANIFEST_CORRUPT" as const }
+  );
+}
+
+async function executeCheckpointBatch(
+  ctx: PluginServiceContext,
+  ops: readonly PluginCheckpointBatchOp[],
+  guards?: readonly PluginCheckpointGuard[]
+): Promise<{ revisions: Record<string, number>; deleted: Record<string, boolean> }> {
+  const cp = ctx.checkpoints;
+  if (!cp || ops.length === 0) {
+    return { revisions: {}, deleted: {} };
+  }
+
+  if (typeof cp.batch === "function") {
+    const revisions: Record<string, number> = {};
+    const deleted: Record<string, boolean> = {};
+    if (ops.length <= 64) {
+      const res = await cp.batch(ops, guards && guards.length > 0 ? { guards } : undefined);
+      for (const [k, rev] of Object.entries(res.revisions)) {
+        revisions[k] = rev;
+        checkpointRevisions.set(k, rev);
+      }
+      for (const [k, del] of Object.entries(res.deleted)) {
+        deleted[k] = del;
+        if (del) checkpointRevisions.delete(k);
+      }
+      return { revisions, deleted };
+    }
+
+    // Large batch (> 64 ops): stage cold-page writes first in <=48-op atomic chunks, commit manifest +
+    // index + primary deletes atomically, then finish any overflow obsolete/evicted deletes.
+    const pageSets: PluginCheckpointBatchOp[] = [];
+    const primaryOps: PluginCheckpointBatchOp[] = [];
+    const deleteOps: PluginCheckpointBatchOp[] = [];
+    for (const op of ops) {
+      if (
+        op.op === "set" &&
+        (op.key.startsWith(CHECKPOINT_TURN_PAGE_PREFIX) || op.key.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX))
+      ) {
+        pageSets.push(op);
+      } else if (op.op === "delete") {
+        deleteOps.push(op);
+      } else {
+        primaryOps.push(op);
+      }
+    }
+
+    for (let i = 0; i < pageSets.length; i += 48) {
+      const chunk = pageSets.slice(i, i + 48);
+      const res = await cp.batch(chunk);
+      for (const [k, rev] of Object.entries(res.revisions)) {
+        revisions[k] = rev;
+        checkpointRevisions.set(k, rev);
+      }
+    }
+
+    const inlineDeleteBudget = Math.max(0, 64 - primaryOps.length);
+    const commitChunk = [...deleteOps.slice(0, inlineDeleteBudget), ...primaryOps];
+    if (commitChunk.length > 0) {
+      const res = await cp.batch(commitChunk, guards && guards.length > 0 ? { guards } : undefined);
+      for (const [k, rev] of Object.entries(res.revisions)) {
+        revisions[k] = rev;
+        checkpointRevisions.set(k, rev);
+      }
+      for (const [k, del] of Object.entries(res.deleted)) {
+        deleted[k] = del;
+        if (del) checkpointRevisions.delete(k);
+      }
+    }
+
+    const overflowDeletes = deleteOps.slice(inlineDeleteBudget);
+    for (let i = 0; i < overflowDeletes.length; i += 64) {
+      const chunk = overflowDeletes.slice(i, i + 64);
+      const res = await cp.batch(chunk);
+      for (const [k, del] of Object.entries(res.deleted)) {
+        deleted[k] = del;
+        if (del) checkpointRevisions.delete(k);
+      }
+    }
+    return { revisions, deleted };
+  }
+
+  // Fallback for lightweight test mocks that omit `.batch()`: write cold pages before manifests/index,
+  // and only delete obsolete keys after manifests/index succeed.
+  const revisions: Record<string, number> = {};
+  const deleted: Record<string, boolean> = {};
+  const orderedSets = [
+    ...ops.filter(
+      (op): op is Extract<PluginCheckpointBatchOp, { op: "set" }> =>
+        op.op === "set" &&
+        (op.key.startsWith(CHECKPOINT_TURN_PAGE_PREFIX) || op.key.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX))
+    ),
+    ...ops.filter(
+      (op): op is Extract<PluginCheckpointBatchOp, { op: "set" }> =>
+        op.op === "set" &&
+        !op.key.startsWith(CHECKPOINT_TURN_PAGE_PREFIX) &&
+        !op.key.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX) &&
+        op.key !== CHECKPOINT_INDEX_KEY
+    ),
+    ...ops.filter(
+      (op): op is Extract<PluginCheckpointBatchOp, { op: "set" }> =>
+        op.op === "set" && op.key === CHECKPOINT_INDEX_KEY
+    )
+  ];
+  const deleteOps = ops.filter((op): op is Extract<PluginCheckpointBatchOp, { op: "delete" }> => op.op === "delete");
+
+  for (const op of orderedSets) {
+    const rev = await cp.set(
+      op.value,
+      op.expectedRevision ?? 0,
+      op.key,
+      guards && guards.length > 0 ? { guards } : undefined
+    );
+    revisions[op.key] = rev;
+    checkpointRevisions.set(op.key, rev);
+  }
+  for (const op of deleteOps) {
+    const del =
+      typeof cp.delete === "function"
+        ? await cp.delete(op.key, op.expectedRevision, guards && guards.length > 0 ? { guards } : undefined)
+        : false;
+    deleted[op.key] = del;
+    if (del) checkpointRevisions.delete(op.key);
+  }
+  return { revisions, deleted };
+}
+
+async function readColdTurnPageStrict(
+  ctx: PluginServiceContext | undefined,
+  pageKey: string,
+  turnRange?: { firstTurnIndex: number; lastTurnIndex: number }
+): Promise<{ turns: CliTranscriptTurn[]; fullBlockTexts: Record<string, string> }> {
+  const cp = ctx?.checkpoints ?? lifecycleContext?.checkpoints;
+  if (!cp) {
+    throw new ColdHistoryPageMissingError(pageKey, turnRange, "checkpoint storage unavailable");
+  }
+  let entry: { revision: number; value: PluginJsonValue } | null;
+  try {
+    entry = await cp.get(pageKey);
+  } catch (err) {
+    throw new ColdHistoryPageMissingError(
+      pageKey,
+      turnRange,
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+  if (!entry || !entry.value || typeof entry.value !== "object" || Array.isArray(entry.value)) {
+    throw new ColdHistoryPageMissingError(pageKey, turnRange, "missing or malformed page payload");
+  }
+  const obj = entry.value as Record<string, unknown>;
+  if (!Array.isArray(obj.turns)) {
+    throw new ColdHistoryPageMissingError(pageKey, turnRange, "page payload missing turns array");
+  }
+  const turns = sanitizePersistedTurns(obj.turns as CliTranscriptTurn[]);
+  const fullBlockTexts: Record<string, string> = {};
+  if (obj.fullBlockTexts && typeof obj.fullBlockTexts === "object" && !Array.isArray(obj.fullBlockTexts)) {
+    for (const [blockId, val] of Object.entries(obj.fullBlockTexts as Record<string, unknown>)) {
+      if (typeof val === "string") {
+        fullBlockTexts[blockId] = val;
+      }
+    }
+  }
+  return { turns, fullBlockTexts };
+}
+
+async function readColdBlockPageStrict(
+  ctx: PluginServiceContext | undefined,
+  pageKey: string
+): Promise<string> {
+  const cp = ctx?.checkpoints ?? lifecycleContext?.checkpoints;
+  if (!cp) {
+    throw new ColdHistoryPageMissingError(pageKey, undefined, "checkpoint storage unavailable");
+  }
+  let entry: { revision: number; value: PluginJsonValue } | null;
+  try {
+    entry = await cp.get(pageKey);
+  } catch (err) {
+    throw new ColdHistoryPageMissingError(
+      pageKey,
+      undefined,
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+  if (!entry || !entry.value || typeof entry.value !== "object" || Array.isArray(entry.value)) {
+    throw new ColdHistoryPageMissingError(pageKey, undefined, "missing or malformed block page");
+  }
+  const obj = entry.value as Record<string, unknown>;
+  if (typeof obj.text !== "string") {
+    throw new ColdHistoryPageMissingError(pageKey, undefined, "block page missing text");
+  }
+  return obj.text;
+}
+
+async function loadSessionHistoryBundle(
+  ctx: PluginServiceContext | undefined,
+  cliSessionId: string,
+  options: { includeHotBlockPages?: boolean; minTurnIndex?: number; maxTurnIndex?: number } = {}
+): Promise<{
+  turns: CliTranscriptTurn[];
+  fullBlockTexts: Map<string, string>;
+  coldHistory: CliSessionColdHistoryMeta;
+  live?: SessionRecord;
+  historical?: CliPersistedSessionRecord;
+}> {
+  const live = sessions.get(cliSessionId);
+  const historical = historyRecords.get(cliSessionId);
+  if (!live && !historical) {
+    throw new Error(`Managed CLI session not found: ${cliSessionId}`);
+  }
+  const hotTurns = live ? live.turns : historical!.turns;
+  const coldHistory = cloneColdHistory(live ? live.coldHistory : historical!.coldHistory ?? createEmptyColdHistory(hotTurns));
+  const fullBlockTexts = new Map<string, string>();
+  const byTurnIndex = new Map<number, CliTranscriptTurn>();
+
+  for (const pageMeta of coldHistory.coldPages) {
+    if (options.minTurnIndex !== undefined && pageMeta.lastTurnIndex < options.minTurnIndex) continue;
+    if (options.maxTurnIndex !== undefined && pageMeta.firstTurnIndex > options.maxTurnIndex) continue;
+    const loaded = await readColdTurnPageStrict(ctx, pageMeta.key, {
+      firstTurnIndex: pageMeta.firstTurnIndex,
+      lastTurnIndex: pageMeta.lastTurnIndex
+    });
+    for (const turn of loaded.turns) {
+      if (options.minTurnIndex !== undefined && turn.turnIndex < options.minTurnIndex) continue;
+      if (options.maxTurnIndex !== undefined && turn.turnIndex > options.maxTurnIndex) continue;
+      byTurnIndex.set(turn.turnIndex, turn);
+    }
+    for (const [blockId, text] of Object.entries(loaded.fullBlockTexts)) {
+      fullBlockTexts.set(blockId, text);
+    }
+  }
+
+  for (const turn of hotTurns) {
+    if (options.minTurnIndex !== undefined && turn.turnIndex < options.minTurnIndex) continue;
+    if (options.maxTurnIndex !== undefined && turn.turnIndex > options.maxTurnIndex) continue;
+    byTurnIndex.set(turn.turnIndex, cloneTurnsDeep([turn])[0]!);
+  }
+
+  if (live) {
+    for (const [blockId, text] of live.blockFullText.entries()) {
+      fullBlockTexts.set(blockId, text);
+    }
+  }
+
+  if (options.includeHotBlockPages) {
+    for (const turn of byTurnIndex.values()) {
+      for (const block of turn.blocks) {
+        if (fullBlockTexts.has(block.id)) continue;
+        const ref = coldHistory.coldBlockIndex[block.id];
+        if (ref && ref.pageKey.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX)) {
+          const text = await readColdBlockPageStrict(ctx, ref.pageKey);
+          fullBlockTexts.set(block.id, text);
+        }
+      }
+    }
+  }
+
+  const turns = [...byTurnIndex.values()].sort((a, b) => a.turnIndex - b.turnIndex);
+  return { turns, fullBlockTexts, coldHistory, live, historical };
+}
+
+function isTurnSpillable(turn: CliTranscriptTurn): boolean {
+  return turn.status !== "running" && turn.status !== "needs_intervention";
+}
+
+function chunkTurnsForColdPages(
+  turns: readonly CliTranscriptTurn[],
+  fullBlockTexts: ReadonlyMap<string, string>
+): CliTranscriptTurn[][] {
+  const chunks: CliTranscriptTurn[][] = [];
+  let current: CliTranscriptTurn[] = [];
+  let currentBytes = 128;
+  for (const turn of turns) {
+    let turnBytes = estimateJsonBytes(turn);
+    for (const block of turn.blocks) {
+      const full = fullBlockTexts.get(block.id);
+      if (full && full.length > block.text.length) {
+        turnBytes += Buffer.byteLength(full, "utf8");
+      }
+    }
+    if (
+      current.length > 0 &&
+      (current.length >= TURNS_PER_COLD_PAGE || currentBytes + turnBytes > MAX_COLD_PAGE_BYTES)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 128;
+    }
+    current.push(turn);
+    currentBytes += turnBytes;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+async function hydrateExistingBlockPagesForTurns(
+  ctx: PluginServiceContext,
+  turns: readonly CliTranscriptTurn[],
+  coldHistory: CliSessionColdHistoryMeta,
+  fullBlockTexts: Map<string, string>
+): Promise<void> {
+  for (const turn of turns) {
+    for (const block of turn.blocks) {
+      if (fullBlockTexts.has(block.id)) continue;
+      const ref = coldHistory.coldBlockIndex[block.id];
+      if (ref && ref.pageKey.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX)) {
+        const text = await readColdBlockPageStrict(ctx, ref.pageKey);
+        fullBlockTexts.set(block.id, text);
+      }
+    }
+  }
+}
+
+async function prepareSessionCommitPlan(
+  ctx: PluginServiceContext,
+  record: CliPersistedSessionRecord,
+  fullBlockTexts: ReadonlyMap<string, string>,
+  previousDiskRefs: ReadonlySet<string>,
+  options: {
+    dehydrateAllTurns?: boolean;
+    targetMaxHotBytes?: number;
+    hotWindowTurns?: number;
+  } = {}
+): Promise<SessionCommitPlan> {
+  const cliSessionId = record.cliSessionId;
+  const coldHistory = cloneColdHistory(record.coldHistory ?? createEmptyColdHistory(record.turns));
+  const defaultHotWindow = Math.min(
+    runtimeSettings.historyLimits.hotWindowTurns,
+    runtimeSettings.historyLimits.maxTurnsPerSession
+  );
+  const hotWindowTurns = Math.max(1, options.hotWindowTurns ?? defaultHotWindow);
+  const targetMaxHotBytes = Math.max(
+    4_096,
+    options.targetMaxHotBytes ?? Math.min(runtimeSettings.historyLimits.maxHotHistoryBytes, MAX_INLINE_MANIFEST_BYTES)
+  );
+
+  const effectiveFullTexts = new Map<string, string>(fullBlockTexts);
+  const workingHotTurns = cloneTurnsDeep(record.turns);
+  const newPages = new Map<string, PluginJsonValue>();
+  const newColdTurnPageKeys: string[] = [];
+
+  // 1. Determine which completed hot turns should spill to immutable `tpage:` cold storage.
+  const toSpill: CliTranscriptTurn[] = [];
+  if (options.dehydrateAllTurns) {
+    while (workingHotTurns.length > 0 && isTurnSpillable(workingHotTurns[0]!)) {
+      toSpill.push(workingHotTurns.shift()!);
+    }
+  } else {
+    while (workingHotTurns.length > hotWindowTurns && isTurnSpillable(workingHotTurns[0]!)) {
+      toSpill.push(workingHotTurns.shift()!);
+    }
+    while (workingHotTurns.length > 0 && isTurnSpillable(workingHotTurns[0]!)) {
+      const approxBytes = estimateJsonBytes(workingHotTurns);
+      if (approxBytes <= targetMaxHotBytes) break;
+      if (workingHotTurns.length === 1 && approxBytes <= MAX_INLINE_MANIFEST_BYTES && targetMaxHotBytes >= runtimeSettings.historyLimits.maxHotHistoryBytes) {
+        break;
+      }
+      toSpill.push(workingHotTurns.shift()!);
+    }
+  }
+
+  if (toSpill.length > 0) {
+    await hydrateExistingBlockPagesForTurns(ctx, toSpill, coldHistory, effectiveFullTexts);
+    const chunks = chunkTurnsForColdPages(toSpill, effectiveFullTexts);
+    for (const chunk of chunks) {
+      const pageIndex = coldHistory.nextPageIndex++;
+      const built = buildColdTurnPagePayload(cliSessionId, pageIndex, chunk, effectiveFullTexts);
+      newPages.set(built.meta.key, toStrictJsonValue(built.payload));
+      newColdTurnPageKeys.push(built.meta.key);
+      coldHistory.coldPages.push(built.meta);
+      Object.assign(coldHistory.coldBlockIndex, built.blockRefs);
+    }
+    coldHistory.coldPages.sort((a, b) => a.firstTurnIndex - b.firstTurnIndex || a.pageIndex - b.pageIndex);
+  }
+
+  // 2. For remaining hot turns, preserve >12 KiB or fullBlockText entries losslessly in `bpage:`
+  // while keeping bounded previews in the manifest (never slicing >60 blocks, prompts, or titles).
+  const nextHotTurns: CliTranscriptTurn[] = workingHotTurns.map((turn) => ({
+    ...turn,
+    blocks: turn.blocks.map((block) => {
+      const explicitFull = effectiveFullTexts.get(block.id);
+      const effectiveFull =
+        explicitFull !== undefined && explicitFull.length >= block.text.length ? explicitFull : block.text;
+      const existingRef = coldHistory.coldBlockIndex[block.id];
+      const existingBpageReusable =
+        Boolean(existingRef) &&
+        existingRef!.pageKey.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX) &&
+        previousDiskRefs.has(existingRef!.pageKey);
+
+      const needsBlockPage =
+        effectiveFull.length > MAX_PERSISTED_BLOCK_CHARS ||
+        (explicitFull !== undefined && explicitFull.length > block.text.length);
+
+      if (needsBlockPage) {
+        const totalBytes = Buffer.byteLength(effectiveFull, "utf8");
+        if (
+          existingBpageReusable &&
+          existingRef!.totalTextChars === effectiveFull.length &&
+          existingRef!.bytes === totalBytes
+        ) {
+          return {
+            ...block,
+            text:
+              block.text.length > MAX_PERSISTED_BLOCK_CHARS
+                ? truncateText(block.text, MAX_PERSISTED_BLOCK_CHARS)
+                : block.text,
+            outputOmitted: true,
+            totalTextChars: effectiveFull.length
+          };
+        }
+        const bpageKey = makeColdBlockPageKey(cliSessionId, coldHistory.nextPageIndex++);
+        const bpayload: ColdBlockPagePayload = {
+          version: 1,
+          cliSessionId,
+          blockId: block.id,
+          turnIndex: turn.turnIndex,
+          text: effectiveFull
+        };
+        newPages.set(bpageKey, toStrictJsonValue(bpayload));
+        coldHistory.coldBlockIndex[block.id] = {
+          pageKey: bpageKey,
+          turnIndex: turn.turnIndex,
+          totalTextChars: effectiveFull.length,
+          bytes: totalBytes
+        };
+        return {
+          ...block,
+          text:
+            block.text.length > MAX_PERSISTED_BLOCK_CHARS
+              ? truncateText(block.text, MAX_PERSISTED_BLOCK_CHARS)
+              : block.text,
+          outputOmitted: true,
+          totalTextChars: effectiveFull.length
+        };
+      }
+
+      if (existingBpageReusable && block.outputOmitted) {
+        return {
+          ...block,
+          outputOmitted: true,
+          totalTextChars: existingRef!.totalTextChars
+        };
+      }
+      return block;
+    })
+  }));
+
+  // 3. Recompute active cold references and exact coldHistory counters.
+  const activeRefs = new Set<string>();
+  const validBlockIds = new Set<string>();
+  let coldTurnTotal = 0;
+  let maxTurnIndex = 0;
+  for (const page of coldHistory.coldPages) {
+    activeRefs.add(page.key);
+    coldTurnTotal += page.turnCount;
+    if (page.lastTurnIndex > maxTurnIndex) maxTurnIndex = page.lastTurnIndex;
+    for (const id of page.blockIds) validBlockIds.add(id);
+  }
+  for (const turn of nextHotTurns) {
+    if (turn.turnIndex > maxTurnIndex) maxTurnIndex = turn.turnIndex;
+    for (const block of turn.blocks) validBlockIds.add(block.id);
+  }
+  for (const [blockId, ref] of [...Object.entries(coldHistory.coldBlockIndex)]) {
+    if (!validBlockIds.has(blockId)) {
+      delete coldHistory.coldBlockIndex[blockId];
+      continue;
+    }
+    activeRefs.add(ref.pageKey);
+  }
+  coldHistory.totalTurnCount = coldTurnTotal + nextHotTurns.length;
+  coldHistory.maxTurnIndex = maxTurnIndex;
+
+  const obsoletePageKeys = [...previousDiskRefs].filter((key) => !activeRefs.has(key));
+  const persistedRecord: CliPersistedSessionRecord = {
+    ...record,
+    turns: nextHotTurns,
+    turnsColdOnDisk: nextHotTurns.length === 0 && coldHistory.coldPages.length > 0,
+    coldHistory
+  };
+  return {
+    persistedRecord,
+    newPages,
+    obsoletePageKeys,
+    nextHotTurns,
+    nextColdHistory: coldHistory,
+    newColdTurnPageKeys
+  };
+}
+
+function isLiveActiveProtectedSession(cliSessionId: string): boolean {
+  const live = sessions.get(cliSessionId);
+  if (live) {
+    return (
+      !live.executionSettled ||
+      (live.status === "needs_intervention" && live.pendingInterventions.length > 0)
+    );
+  }
+  const hist = historyRecords.get(cliSessionId);
+  return Boolean(hist && isUnsettledRecoverablePersistedRecord(hist));
+}
+
+function buildMergedIndexPlan(
+  diskIndexValue: unknown,
+  options: {
+    includeSessionId?: string;
+    includeRecord?: CliPersistedSessionRecord;
+    removeSessionId?: string;
+  } = {}
+): {
+  indexValue: { version: 4; activeSessionIds: string[]; sessionIds: string[] };
+  evictedSessionIds: string[];
+} {
+  const diskObj = asObject(diskIndexValue);
+  const diskActiveIds = Array.isArray(diskObj.activeSessionIds)
+    ? diskObj.activeSessionIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  const diskSessionIds = Array.isArray(diskObj.sessionIds)
+    ? diskObj.sessionIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+
+  const removed = new Set<string>(deletedSessionIds);
+  if (options.removeSessionId) removed.add(options.removeSessionId);
+
+  const activeSet = new Set<string>();
+  for (const id of diskActiveIds) {
+    if (removed.has(id)) continue;
+    if (sessions.has(id) || historyRecords.has(id)) {
+      if (isLiveActiveProtectedSession(id)) activeSet.add(id);
+    } else {
+      // Unknown to this instance (written by another writer): preserve conservatively.
+      activeSet.add(id);
+    }
+  }
+  for (const id of [...sessions.keys(), ...historyRecords.keys()]) {
+    if (removed.has(id)) continue;
+    if (isLiveActiveProtectedSession(id)) activeSet.add(id);
+  }
+  if (options.includeSessionId && options.includeRecord && !removed.has(options.includeSessionId)) {
+    if (isUnsettledRecoverablePersistedRecord(options.includeRecord)) {
+      activeSet.add(options.includeSessionId);
+    } else {
+      activeSet.delete(options.includeSessionId);
+    }
+  }
+
+  // Build candidate map of sessionId -> updatedAt for bounded history ordering.
+  const updatedAtById = new Map<string, string>();
+  for (const id of diskSessionIds) {
+    if (!removed.has(id)) updatedAtById.set(id, "");
+  }
+  for (const rec of historyRecords.values()) {
+    if (!removed.has(rec.cliSessionId)) updatedAtById.set(rec.cliSessionId, rec.updatedAt);
+  }
+  for (const live of sessions.values()) {
+    if (!removed.has(live.cliSessionId)) updatedAtById.set(live.cliSessionId, live.updatedAt);
+  }
+  if (options.includeSessionId && options.includeRecord && !removed.has(options.includeSessionId)) {
+    updatedAtById.set(options.includeSessionId, options.includeRecord.updatedAt);
+  }
+
+  const maxSessions = runtimeSettings.historyLimits.maxSessions;
+  const nonActiveSorted = [...updatedAtById.entries()]
+    .filter(([id]) => !activeSet.has(id))
+    .sort((a, b) => {
+      if (a[1] && b[1]) return b[1].localeCompare(a[1]);
+      if (a[1]) return -1;
+      if (b[1]) return 1;
+      return diskSessionIds.indexOf(a[0]) - diskSessionIds.indexOf(b[0]);
+    })
+    .map(([id]) => id);
+
+  const keptNonActive = nonActiveSorted.slice(0, maxSessions);
+  const evictedSessionIds = nonActiveSorted
+    .slice(maxSessions)
+    .filter((id) => !activeSet.has(id) && !sessions.has(id));
+
+  // Keep activeSessionIds explicitly separate (F29) AND include active + bounded history in sessionIds
+  // for backward-compatible index readers, ensuring active sessions are never evicted.
+  const activeSessionIds = [...activeSet];
+  const sessionIds = [...keptNonActive];
+  for (const activeId of activeSessionIds) {
+    if (!sessionIds.includes(activeId)) {
+      sessionIds.unshift(activeId);
+    }
+  }
+
+  return {
+    indexValue: {
+      version: 4,
+      activeSessionIds,
+      sessionIds
+    },
+    evictedSessionIds
+  };
+}
+
+async function reclaimOneColdPageAtomically(
+  ctx: PluginServiceContext,
+  callerSessionId: string
+): Promise<{ reclaimed: boolean; victimSessionId?: string; newVictimRevision?: number; updatedVictimColdHistory?: CliSessionColdHistoryMeta }> {
+  const cp = ctx.checkpoints;
+  if (!cp) return { reclaimed: false };
+
+  // Prefer reclaiming from other sessions first (oldest updatedAt -> oldest cold page), then caller's own oldest cold page.
+  const candidates: Array<{ cliSessionId: string; updatedAt: string; isCaller: boolean }> = [];
+  const seen = new Set<string>();
+  for (const [id, rec] of historyRecords.entries()) {
+    if (quarantinedCorruptSessions.has(id) || deletedSessionIds.has(id)) continue;
+    if ((rec.coldHistory?.coldPages.length ?? 0) === 0) continue;
+    seen.add(id);
+    candidates.push({ cliSessionId: id, updatedAt: rec.updatedAt, isCaller: id === callerSessionId });
+  }
+  for (const [id, live] of sessions.entries()) {
+    if (seen.has(id) || quarantinedCorruptSessions.has(id) || deletedSessionIds.has(id)) continue;
+    if (live.coldHistory.coldPages.length === 0) continue;
+    seen.add(id);
+    candidates.push({ cliSessionId: id, updatedAt: live.updatedAt, isCaller: id === callerSessionId });
+  }
+  candidates.sort((a, b) => {
+    if (a.isCaller !== b.isCaller) return a.isCaller ? 1 : -1;
+    return a.updatedAt.localeCompare(b.updatedAt);
+  });
+
+  for (const cand of candidates) {
+    const victimKey = `${CHECKPOINT_SESSION_PREFIX}${cand.cliSessionId}`;
+    let diskEntry: { revision: number; value: PluginJsonValue } | null;
+    try {
+      diskEntry = await cp.get(victimKey);
+    } catch {
+      // Fail-closed: an unreadable victim manifest preserves its cold pages untouched.
+      continue;
+    }
+    if (!diskEntry) continue;
+    const strict = extractStrictColdPageRefsFromRawManifest(diskEntry.value, victimKey);
+    if (!strict.ok) {
+      quarantinedCorruptSessions.add(cand.cliSessionId);
+      continue;
+    }
+    const normalized = normalizeLoadedSessionRecord(asObject(diskEntry.value), ctx.workspace);
+    if (!normalized) continue;
+    const cold = cloneColdHistory(normalized.coldHistory ?? createEmptyColdHistory(normalized.turns));
+    if (cold.coldPages.length === 0) continue;
+
+    const oldestPage = cold.coldPages.shift()!;
+    for (const blockId of oldestPage.blockIds) {
+      if (cold.coldBlockIndex[blockId]?.pageKey === oldestPage.key) {
+        delete cold.coldBlockIndex[blockId];
+      }
+    }
+    recordColdTruncation(cold, {
+      fromTurnIndex: oldestPage.firstTurnIndex,
+      toTurnIndex: oldestPage.lastTurnIndex,
+      droppedBlockCount: oldestPage.blockIds.length,
+      reason: "storage_quota_exceeded"
+    });
+    cold.totalTurnCount = cold.coldPages.reduce((sum, p) => sum + p.turnCount, 0) + normalized.turns.length;
+
+    const updatedVictim: CliPersistedSessionRecord = {
+      ...normalized,
+      coldHistory: cold
+    };
+
+    try {
+      const res = await executeCheckpointBatch(ctx, [
+        { op: "delete", key: oldestPage.key },
+        {
+          op: "set",
+          key: victimKey,
+          value: toStrictJsonValue(updatedVictim),
+          expectedRevision: diskEntry.revision
+        }
+      ]);
+      const nextRev = res.revisions[victimKey] ?? diskEntry.revision + 1;
+      const liveVictim = sessions.get(cand.cliSessionId);
+      if (liveVictim) {
+        liveVictim.coldHistory = cloneColdHistory(cold);
+      }
+      if (historyRecords.has(cand.cliSessionId)) {
+        historyRecords.set(cand.cliSessionId, updatedVictim);
+      }
+      return {
+        reclaimed: true,
+        victimSessionId: cand.cliSessionId,
+        newVictimRevision: nextRev,
+        updatedVictimColdHistory: cold
+      };
+    } catch (err) {
+      if (isControlStateConflictError(err)) continue;
+      throw err;
+    }
+  }
+  return { reclaimed: false };
+}
+
+async function commitSessionAtomically(
+  ctx: PluginServiceContext,
+  cliSessionId: string,
+  candidateRecord: CliPersistedSessionRecord,
+  fullBlockTexts: ReadonlyMap<string, string>,
+  options: {
+    dehydrateAllTurns?: boolean;
+    targetMaxHotBytes?: number;
+    hotWindowTurns?: number;
+    expectedRevision?: number;
+  } = {}
+): Promise<{
+  persistedRecord: CliPersistedSessionRecord;
+  nextHotTurns: CliTranscriptTurn[];
+  nextColdHistory: CliSessionColdHistoryMeta;
+  evictedSessionIds: string[];
+}> {
+  if (quarantinedCorruptSessions.has(cliSessionId)) {
+    throw makeCorruptManifestError(cliSessionId, "session is quarantined due to corrupt persisted manifest");
+  }
+  const cp = ctx.checkpoints;
+  if (!cp) {
+    const cold = cloneColdHistory(candidateRecord.coldHistory ?? createEmptyColdHistory(candidateRecord.turns));
+    const rec: CliPersistedSessionRecord = {
+      ...candidateRecord,
+      turns: cloneTurnsDeep(candidateRecord.turns),
+      turnsColdOnDisk: false,
+      coldHistory: cold
+    };
+    historyRecords.set(cliSessionId, rec);
+    return {
+      persistedRecord: rec,
+      nextHotTurns: rec.turns,
+      nextColdHistory: cold,
+      evictedSessionIds: []
+    };
+  }
+
+  const sessionKey = `${CHECKPOINT_SESSION_PREFIX}${cliSessionId}`;
+  let workingRecord: CliPersistedSessionRecord = {
+    ...candidateRecord,
+    turns: cloneTurnsDeep(candidateRecord.turns),
+    coldHistory: cloneColdHistory(candidateRecord.coldHistory ?? createEmptyColdHistory(candidateRecord.turns))
+  };
+  let expectedSessionRev = options.expectedRevision ?? checkpointRevisions.get(sessionKey) ?? 0;
+
+  let indexRetryCount = 0;
+  for (let quotaRound = 0; quotaRound <= MAX_QUOTA_RECLAIM_ROUNDS; quotaRound += 1) {
+    const diskSession = await cp.get(sessionKey);
+    let previousDiskRefs = new Set<string>();
+    let diskSessionRev = 0;
+    if (diskSession) {
+      const strict = extractStrictColdPageRefsFromRawManifest(diskSession.value, sessionKey);
+      if (!strict.ok) {
+        quarantinedCorruptSessions.add(cliSessionId);
+        throw makeCorruptManifestError(cliSessionId, strict.reason);
+      }
+      previousDiskRefs = strict.refs;
+      diskSessionRev = diskSession.revision;
+    }
+    if (diskSessionRev !== expectedSessionRev) {
+      throw makeConflictError(
+        `Session '${cliSessionId}' was concurrently modified on disk (expected revision ${expectedSessionRev}, found ${diskSessionRev}).`
+      );
+    }
+
+    const plan = await prepareSessionCommitPlan(ctx, workingRecord, fullBlockTexts, previousDiskRefs, {
+      dehydrateAllTurns: options.dehydrateAllTurns,
+      targetMaxHotBytes: options.targetMaxHotBytes,
+      hotWindowTurns: options.hotWindowTurns
+    });
+
+    const diskIndex = await cp.get(CHECKPOINT_INDEX_KEY);
+    const diskIndexRev = diskIndex?.revision ?? 0;
+    const { indexValue, evictedSessionIds } = buildMergedIndexPlan(diskIndex?.value, {
+      includeSessionId: cliSessionId,
+      includeRecord: plan.persistedRecord
+    });
+
+    // Collect evicted session manifests and strictly parsed cold pages for atomic deletion.
+    const ops: PluginCheckpointBatchOp[] = [];
+    for (const delKey of plan.obsoletePageKeys) {
+      ops.push({ op: "delete", key: delKey });
+    }
+    for (const evictedId of evictedSessionIds) {
+      if (quarantinedCorruptSessions.has(evictedId)) continue;
+      const evKey = `${CHECKPOINT_SESSION_PREFIX}${evictedId}`;
+      const evDisk = await cp.get(evKey);
+      if (evDisk) {
+        const strictEv = extractStrictColdPageRefsFromRawManifest(evDisk.value, evKey);
+        if (!strictEv.ok) {
+          quarantinedCorruptSessions.add(evictedId);
+          continue;
+        }
+        for (const evPageKey of strictEv.refs) {
+          ops.push({ op: "delete", key: evPageKey });
+        }
+        ops.push({ op: "delete", key: evKey, expectedRevision: evDisk.revision });
+      }
+    }
+    for (const [pageKey, payload] of plan.newPages.entries()) {
+      ops.push({ op: "set", key: pageKey, value: payload, expectedRevision: 0 });
+    }
+    ops.push({
+      op: "set",
+      key: sessionKey,
+      value: toStrictJsonValue(plan.persistedRecord),
+      expectedRevision: expectedSessionRev
+    });
+    ops.push({
+      op: "set",
+      key: CHECKPOINT_INDEX_KEY,
+      value: toStrictJsonValue(indexValue),
+      expectedRevision: diskIndexRev
+    });
+
+    try {
+      await executeCheckpointBatch(ctx, ops);
+      for (const evictedId of evictedSessionIds) {
+        if (!quarantinedCorruptSessions.has(evictedId)) {
+          historyRecords.delete(evictedId);
+          checkpointRevisions.delete(`${CHECKPOINT_SESSION_PREFIX}${evictedId}`);
+        }
+      }
+      return {
+        persistedRecord: plan.persistedRecord,
+        nextHotTurns: plan.nextHotTurns,
+        nextColdHistory: plan.nextColdHistory,
+        evictedSessionIds
+      };
+    } catch (err) {
+      if (isControlStateConflictError(err)) {
+        const latestSession = await cp.get(sessionKey);
+        const latestRev = latestSession?.revision ?? 0;
+        if (latestRev !== expectedSessionRev) {
+          throw makeConflictError(
+            `Session '${cliSessionId}' conflicted during atomic commit (expected revision ${expectedSessionRev}, found ${latestRev}).`
+          );
+        }
+        if (indexRetryCount < 2) {
+          indexRetryCount += 1;
+          quotaRound -= 1;
+          continue;
+        }
+        throw err;
+      }
+
+      if (isStorageQuotaError(err) && quotaRound < MAX_QUOTA_RECLAIM_ROUNDS) {
+        const reclaimed = await reclaimOneColdPageAtomically(ctx, cliSessionId);
+        if (reclaimed.reclaimed) {
+          if (reclaimed.victimSessionId === cliSessionId && reclaimed.updatedVictimColdHistory) {
+            expectedSessionRev = reclaimed.newVictimRevision ?? expectedSessionRev;
+            workingRecord = {
+              ...workingRecord,
+              coldHistory: cloneColdHistory(reclaimed.updatedVictimColdHistory)
+            };
+          }
+          continue;
+        }
+        // If no committed cold pages remain on disk to reclaim, but this uncommitted batch itself
+        // exceeds quota due to pending cold turn/block pages, drop the oldest spillable turn with
+        // honest truncation metadata and retry.
+        const hasPendingPages = plan.newPages.size > 0;
+        const canDropOldestTurn =
+          workingRecord.turns.length > 1
+            ? isTurnSpillable(workingRecord.turns[0]!)
+            : plan.newColdTurnPageKeys.length > 0 && workingRecord.turns.length > 0 && isTurnSpillable(workingRecord.turns[0]!);
+        if (hasPendingPages && canDropOldestTurn) {
+          const droppedTurn = workingRecord.turns.shift()!;
+          const nextCold = cloneColdHistory(workingRecord.coldHistory);
+          for (const block of droppedTurn.blocks) {
+            delete nextCold.coldBlockIndex[block.id];
+          }
+          recordColdTruncation(nextCold, {
+            fromTurnIndex: droppedTurn.turnIndex,
+            toTurnIndex: droppedTurn.turnIndex,
+            droppedBlockCount: droppedTurn.blocks.length,
+            reason: "storage_quota_exceeded"
+          });
+          nextCold.totalTurnCount =
+            nextCold.coldPages.reduce((sum, p) => sum + p.turnCount, 0) + workingRecord.turns.length;
+          workingRecord = {
+            ...workingRecord,
+            coldHistory: nextCold
+          };
+          continue;
+        }
+      }
+      throw err;
+    }
+  }
+  throw Object.assign(new Error("CONTROL_STATE_QUOTA: Checkpoint storage quota exhausted after cold page reclamation."), {
+    code: "CONTROL_STATE_QUOTA" as const
+  });
+}
+
+async function deleteSessionAtomically(
+  ctx: PluginServiceContext,
+  cliSessionId: string
+): Promise<void> {
+  const cp = ctx.checkpoints;
+  if (!cp) return;
+  const sessionKey = `${CHECKPOINT_SESSION_PREFIX}${cliSessionId}`;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const diskSession = await cp.get(sessionKey);
+    const diskIndex = await cp.get(CHECKPOINT_INDEX_KEY);
+    const ops: PluginCheckpointBatchOp[] = [];
+
+    if (diskSession) {
+      const strict = extractStrictColdPageRefsFromRawManifest(diskSession.value, sessionKey);
+      if (strict.ok) {
+        for (const pageKey of strict.refs) {
+          ops.push({ op: "delete", key: pageKey });
+        }
+      }
+      ops.push({ op: "delete", key: sessionKey, expectedRevision: diskSession.revision });
+    }
+
+    if (diskIndex) {
+      const { indexValue } = buildMergedIndexPlan(diskIndex.value, { removeSessionId: cliSessionId });
+      ops.push({
+        op: "set",
+        key: CHECKPOINT_INDEX_KEY,
+        value: toStrictJsonValue(indexValue),
+        expectedRevision: diskIndex.revision
+      });
+    }
+
+    if (ops.length === 0) return;
+
+    try {
+      await executeCheckpointBatch(ctx, ops);
+      checkpointRevisions.delete(sessionKey);
+      return;
+    } catch (err) {
+      if (isControlStateConflictError(err) && attempt < 2) {
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+function isTurnIndexInRanges(
+  turnIndex: number,
+  ranges?: ReadonlyArray<{ fromTurnIndex: number; toTurnIndex: number }>
+): boolean {
+  if (!ranges || ranges.length === 0) return false;
+  return ranges.some((r) => turnIndex >= r.fromTurnIndex && turnIndex <= r.toTurnIndex);
+}
+
+function syncLiveSessionAfterCommit(
+  live: SessionRecord,
+  committed: {
+    persistedRecord: CliPersistedSessionRecord;
+    nextHotTurns: CliTranscriptTurn[];
+    nextColdHistory: CliSessionColdHistoryMeta;
+  },
+  mode: "spill_only" | "replace" = "spill_only"
+): void {
+  if (mode === "replace") {
+    live.turns = committed.nextHotTurns;
+    live.coldHistory = cloneColdHistory(committed.nextColdHistory);
+    live.blockIndex.clear();
+  } else {
+    // Never replace hot turns in-place during background flush: streaming deltas or async git
+    // checkpoint finalizers may have mutated live turn/block objects while disk I/O was in flight.
+    // Only remove turns that were spilled to cold pages or dropped by quota truncation, and merge
+    // the committed cold metadata cleanly.
+    const spilledBlockIds = new Set<string>();
+    const coldPages = committed.nextColdHistory.coldPages;
+    for (const page of coldPages) {
+      for (const id of page.blockIds) spilledBlockIds.add(id);
+    }
+    const droppedRanges = committed.nextColdHistory.truncation?.droppedTurnRanges;
+    const isOffloaded = (turn: CliTranscriptTurn): boolean =>
+      coldPages.some((p) => turn.turnIndex >= p.firstTurnIndex && turn.turnIndex <= p.lastTurnIndex) ||
+      isTurnIndexInRanges(turn.turnIndex, droppedRanges);
+
+    const beforeLen = live.turns.length;
+    live.turns = live.turns.filter((turn) => !isOffloaded(turn));
+    if (live.turns.length !== beforeLen) {
+      const remainingTurnIndices = new Set(live.turns.map((t) => t.turnIndex));
+      for (const [k, blk] of [...live.blockIndex.entries()]) {
+        if (!remainingTurnIndices.has(blk.turnIndex)) {
+          live.blockIndex.delete(k);
+        }
+      }
+    }
+
+    const nextCold = cloneColdHistory(committed.nextColdHistory);
+    const coldTurnTotal = nextCold.coldPages.reduce((sum, p) => sum + p.turnCount, 0);
+    nextCold.totalTurnCount = coldTurnTotal + live.turns.length;
+    for (const turn of live.turns) {
+      if (turn.turnIndex > nextCold.maxTurnIndex) nextCold.maxTurnIndex = turn.turnIndex;
+    }
+    live.coldHistory = nextCold;
+  }
+
+  const hotBlockIds = new Set<string>();
+  for (const turn of live.turns) {
+    for (const block of turn.blocks) {
+      hotBlockIds.add(block.id);
+    }
+  }
+  for (const [blockId, fullText] of [...live.blockFullText.entries()]) {
+    const coldRef = live.coldHistory.coldBlockIndex[blockId];
+    // Free in-memory full text only if the block left hot turns OR its exact current length is durably stored in cold storage.
+    if (!hotBlockIds.has(blockId) || (coldRef && coldRef.totalTextChars === fullText.length)) {
+      deleteBlockFullTextEntry(live, blockId);
+    }
+  }
+  historyRecords.set(live.cliSessionId, committed.persistedRecord);
+}
+
+function clearInteractiveIdleTimer(session: SessionRecord): void {
+  session.interactiveIdleGeneration += 1;
+  if (session.interactiveIdleTimer) {
+    clearTimeout(session.interactiveIdleTimer);
+    session.interactiveIdleTimer = undefined;
+  }
+}
+
+function evictLiveSessionToHistory(session: SessionRecord, persistedRecord: CliPersistedSessionRecord): void {
+  clearInteractiveIdleTimer(session);
+  if (session.emitTimer) {
+    clearTimeout(session.emitTimer);
+    session.emitTimer = undefined;
+  }
+  session.waiters.clear();
+  clearSessionFullText(session);
+  session.turns = [];
+  session.blockIndex.clear();
+  session.events = [];
+  session.pendingDeltas = [];
+  session.recentDeltas = [];
+  session.recentDeltasBytes = 0;
+  session.rawStdoutTail = "";
+  session.rawStderrTail = "";
+  session.stdoutLineBuffer = "";
+  session.stderrLineBuffer = "";
+  sessions.delete(session.cliSessionId);
+  historyRecords.set(session.cliSessionId, persistedRecord);
+}
+
+function estimateHotSessionBytes(turns: readonly CliTranscriptTurn[], fullTextBytes = 0): number {
+  return (turns.length > 0 ? estimateJsonBytes(turns) : 0) + fullTextBytes;
+}
+
+async function enforceGlobalHotHistoryBudget(ctx: PluginServiceContext): Promise<void> {
   if (!ctx.checkpoints) return;
+  const budget = runtimeSettings.historyLimits.maxHotHistoryBytes;
+
+  const computeTotalHotBytes = (): number => {
+    let total = 0;
+    for (const [id, rec] of historyRecords.entries()) {
+      if (sessions.has(id)) continue;
+      if (rec.turns.length > 0) total += estimateHotSessionBytes(rec.turns, 0);
+    }
+    for (const live of sessions.values()) {
+      total += estimateHotSessionBytes(live.turns, live.blockFullTextBytes);
+    }
+    return total;
+  };
+
+  if (computeTotalHotBytes() <= budget) return;
+
+  // Phase 1: Dehydrate archived historyRecords oldest-first to cold pages.
+  const archivedCandidates = [...historyRecords.values()]
+    .filter((rec) => !sessions.has(rec.cliSessionId) && rec.turns.length > 0 && !quarantinedCorruptSessions.has(rec.cliSessionId))
+    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+
+  for (const rec of archivedCandidates) {
+    if (computeTotalHotBytes() <= budget) return;
+    await withSessionMutationGate(rec.cliSessionId, async () => {
+      const current = historyRecords.get(rec.cliSessionId);
+      if (!current || sessions.has(rec.cliSessionId) || current.turns.length === 0) return;
+      try {
+        const committed = await commitSessionAtomically(ctx, rec.cliSessionId, current, new Map(), {
+          dehydrateAllTurns: true
+        });
+        historyRecords.set(rec.cliSessionId, committed.persistedRecord);
+      } catch {
+        // Leave in memory if storage fails; never drop turns silently.
+      }
+    });
+  }
+
+  if (computeTotalHotBytes() <= budget) return;
+
+  // Phase 2 & 3: Spill completed turns from live sessions (non-focused first, then focused — F08).
+  const liveCandidates = [...sessions.values()]
+    .filter((s) => !quarantinedCorruptSessions.has(s.cliSessionId) && s.turns.some(isTurnSpillable))
+    .sort((a, b) => {
+      const aFocused = a.cliSessionId === focusedCliSessionId ? 1 : 0;
+      const bFocused = b.cliSessionId === focusedCliSessionId ? 1 : 0;
+      if (aFocused !== bFocused) return aFocused - bFocused;
+      return a.updatedAt.localeCompare(b.updatedAt);
+    });
+
+  for (const live of liveCandidates) {
+    if (computeTotalHotBytes() <= budget) return;
+    await withSessionMutationGate(live.cliSessionId, async () => {
+      const current = sessions.get(live.cliSessionId);
+      if (!current || !current.turns.some(isTurnSpillable)) return;
+      try {
+        const committed = await commitSessionAtomically(ctx, current.cliSessionId, toPersisted(current), current.blockFullText, {
+          dehydrateAllTurns: true
+        });
+        syncLiveSessionAfterCommit(current, committed);
+      } catch {
+        // Preserve in memory if disk persistence fails.
+      }
+    });
+  }
+}
+
+async function writeSingleCheckpointKeyBestEffort(ctx: PluginServiceContext, key: string, value: unknown): Promise<void> {
+  const cp = ctx.checkpoints;
+  if (!cp) return;
   const strict = toStrictJsonValue(value);
   const currentRev = checkpointRevisions.get(key) ?? 0;
   try {
-    const nextRev = await ctx.checkpoints.set(strict, currentRev, key);
+    const nextRev = await cp.set(strict, currentRev, key);
     checkpointRevisions.set(key, nextRev);
-  } catch {
+  } catch (err) {
+    if (!isControlStateConflictError(err)) return;
     try {
-      const latest = await ctx.checkpoints.get(key);
+      const latest = await cp.get(key);
       const rev = latest ? latest.revision : 0;
-      const nextRev = await ctx.checkpoints.set(strict, rev, key);
+      const nextRev = await cp.set(strict, rev, key);
       checkpointRevisions.set(key, nextRev);
     } catch {
-      // Best-effort persistence on quota/shutdown edge cases.
+      // Best-effort cache write.
     }
   }
 }
@@ -935,66 +2193,83 @@ function flushDirtyPersistence(ctx: PluginServiceContext, forceAllLive = false):
   }
   if (forceAllLive) {
     for (const session of sessions.values()) {
-      dirtySessionIds.add(session.cliSessionId);
-      dirtyIndex = true;
+      if (!deletedSessionIds.has(session.cliSessionId)) {
+        dirtySessionIds.add(session.cliSessionId);
+        dirtyIndex = true;
+      }
     }
   }
-  const toSaveSessions = [...dirtySessionIds];
+  const toSaveSessions = [...dirtySessionIds].filter((id) => !deletedSessionIds.has(id));
   dirtySessionIds.clear();
-  const saveIndex = dirtyIndex || toSaveSessions.length > 0;
+  const saveIndexOnly = dirtyIndex && toSaveSessions.length === 0;
   const savePrefs = dirtyPrefs;
   const saveProviderCache = dirtyProviderCache;
   dirtyIndex = false;
   dirtyPrefs = false;
   dirtyProviderCache = false;
 
-  for (const id of toSaveSessions) {
-    const live = sessions.get(id);
-    if (live) {
-      historyRecords.set(id, toPersisted(live));
-    }
-  }
-
-  const orderedIds = [...historyRecords.values()]
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, runtimeSettings.historyLimits.maxSessions)
-    .map((item) => item.cliSessionId);
-
-  const allowedSet = new Set(orderedIds);
-  const evictedIds: string[] = [];
-  for (const existingId of [...historyRecords.keys()]) {
-    if (!allowedSet.has(existingId) && !sessions.has(existingId)) {
-      historyRecords.delete(existingId);
-      evictedIds.push(existingId);
-    }
-  }
-
   persistChain = persistChain
     .catch(() => undefined)
     .then(async () => {
       for (const id of toSaveSessions) {
-        const rec = historyRecords.get(id);
-        if (rec && allowedSet.has(id)) {
-          await writeCheckpointKey(ctx, `${CHECKPOINT_SESSION_PREFIX}${id}`, rec);
-        }
+        await withSessionMutationGate(id, async () => {
+          if (deletedSessionIds.has(id) || quarantinedCorruptSessions.has(id)) return;
+          const live = sessions.get(id);
+          const hist = historyRecords.get(id);
+          const candidate = live ? toPersisted(live) : hist;
+          if (!candidate) return;
+
+          const shouldArchive = Boolean(
+            live &&
+              live.executionSettled &&
+              isTerminalCliStatus(live.status) &&
+              live.pendingInterventions.length === 0 &&
+              !live.codexHost &&
+              !live.claudeSession &&
+              !live.acpSession
+          );
+
+          try {
+            const committed = await commitSessionAtomically(
+              ctx,
+              id,
+              candidate,
+              live ? live.blockFullText : new Map(),
+              { dehydrateAllTurns: shouldArchive }
+            );
+            if (live) {
+              if (shouldArchive) {
+                evictLiveSessionToHistory(live, committed.persistedRecord);
+              } else {
+                syncLiveSessionAfterCommit(live, committed);
+              }
+            } else {
+              historyRecords.set(id, committed.persistedRecord);
+            }
+          } catch {
+            // Preserve live/history state truthfully; do not swallow into false mutation acks.
+          }
+        });
       }
-      for (const evictedId of evictedIds) {
-        const key = `${CHECKPOINT_SESSION_PREFIX}${evictedId}`;
-        await ctx.checkpoints?.delete?.(key).catch(() => undefined);
-        checkpointRevisions.delete(key);
+
+      if (saveIndexOnly) {
+        const diskIndex = await ctx.checkpoints?.get(CHECKPOINT_INDEX_KEY).catch(() => null);
+        const { indexValue } = buildMergedIndexPlan(diskIndex?.value);
+        await writeSingleCheckpointKeyBestEffort(ctx, CHECKPOINT_INDEX_KEY, indexValue);
       }
-      if (saveIndex) {
-        await writeCheckpointKey(ctx, CHECKPOINT_INDEX_KEY, { version: 3, sessionIds: orderedIds });
-      }
+
       if (savePrefs) {
-        await writeCheckpointKey(ctx, CHECKPOINT_PREFS_KEY, { enginePreferences });
+        await writeSingleCheckpointKeyBestEffort(ctx, CHECKPOINT_PREFS_KEY, { enginePreferences });
       }
+
       if (saveProviderCache && Object.keys(cachedEngineSnapshot).length > 0) {
-        await writeCheckpointKey(ctx, CHECKPOINT_PROVIDER_CACHE_KEY, {
+        await writeSingleCheckpointKeyBestEffort(ctx, CHECKPOINT_PROVIDER_CACHE_KEY, {
           updatedAt: new Date().toISOString(),
           engines: cachedEngineSnapshot
         });
       }
+
+      await enforceGlobalHotHistoryBudget(ctx).catch(() => undefined);
     });
   return persistChain;
 }
@@ -1016,6 +2291,176 @@ function schedulePersist(options: { sessionId?: string; prefs?: boolean; provide
     void flushDirtyPersistence(ctx, false);
   }, effectivePersistDebounceMs());
   persistTimer.unref?.();
+}
+
+function extractOwnerSessionIdFromColdPageKey(pageKey: string): string | undefined {
+  let body: string | undefined;
+  if (pageKey.startsWith(CHECKPOINT_TURN_PAGE_PREFIX)) {
+    body = pageKey.slice(CHECKPOINT_TURN_PAGE_PREFIX.length);
+  } else if (pageKey.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX)) {
+    body = pageKey.slice(CHECKPOINT_BLOCK_PAGE_PREFIX.length);
+  }
+  if (!body) return undefined;
+  const sep = body.lastIndexOf(":");
+  if (sep <= 0) return undefined;
+  return body.slice(0, sep);
+}
+
+/**
+ * Fail-closed startup sweep for legacy orphan `tpage:`/`bpage:` keys left behind before atomic
+ * `checkpoints.batch()`. Deletes an unreferenced page ONLY if `index` and ALL `session:*` manifests
+ * parse strictly without error, and guards every delete against both `index` and owner session
+ * revisions (protected against ABA by ControlStore's O(1) monotonic epoch).
+ */
+async function reconcileLegacyOrphanPagesOnStartup(ctx: PluginServiceContext): Promise<void> {
+  const cp = ctx.checkpoints;
+  if (!cp || typeof cp.list !== "function") return;
+  try {
+    const allKeys = await cp.list();
+    const coldKeys = allKeys.filter(
+      (k) => k.startsWith(CHECKPOINT_TURN_PAGE_PREFIX) || k.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX)
+    );
+    if (coldKeys.length === 0) return;
+
+    const indexEntry = await cp.get(CHECKPOINT_INDEX_KEY);
+    if (!indexEntry || !indexEntry.value || typeof indexEntry.value !== "object" || Array.isArray(indexEntry.value)) {
+      return;
+    }
+    const idxObj = indexEntry.value as Record<string, unknown>;
+    const indexedIds = new Set<string>();
+    for (const field of ["activeSessionIds", "sessionIds"] as const) {
+      if (idxObj[field] !== undefined) {
+        if (!Array.isArray(idxObj[field])) return;
+        for (const item of idxObj[field] as unknown[]) {
+          if (typeof item !== "string" || item.length === 0) return;
+          indexedIds.add(item);
+        }
+      }
+    }
+
+    const sessionKeys = new Set<string>(allKeys.filter((k) => k.startsWith(CHECKPOINT_SESSION_PREFIX)));
+    for (const id of indexedIds) {
+      sessionKeys.add(`${CHECKPOINT_SESSION_PREFIX}${id}`);
+    }
+
+    const reachableRefs = new Set<string>();
+    const sessionRevisions = new Map<string, number>();
+    for (const sessionKey of sessionKeys) {
+      const entry = await cp.get(sessionKey);
+      const ownerId = sessionKey.slice(CHECKPOINT_SESSION_PREFIX.length);
+      if (!entry) {
+        if (indexedIds.has(ownerId)) {
+          // Indexed session manifest missing: fail closed and keep all cold pages.
+          return;
+        }
+        continue;
+      }
+      const strict = extractStrictColdPageRefsFromRawManifest(entry.value, sessionKey);
+      if (!strict.ok) {
+        quarantinedCorruptSessions.add(ownerId);
+        // Any corrupt manifest on disk aborts orphan cleanup completely (N19 fail-closed).
+        return;
+      }
+      sessionRevisions.set(sessionKey, entry.revision);
+      for (const ref of strict.refs) {
+        reachableRefs.add(ref);
+      }
+    }
+
+    const orphanKeys = coldKeys.filter((k) => !reachableRefs.has(k));
+    if (orphanKeys.length === 0) return;
+
+    for (const orphanKey of orphanKeys) {
+      const ownerId = extractOwnerSessionIdFromColdPageKey(orphanKey);
+      const guards: PluginCheckpointGuard[] = [{ key: CHECKPOINT_INDEX_KEY, revision: indexEntry.revision }];
+      if (ownerId) {
+        const ownerKey = `${CHECKPOINT_SESSION_PREFIX}${ownerId}`;
+        guards.push({ key: ownerKey, revision: sessionRevisions.get(ownerKey) ?? 0 });
+      }
+      await executeCheckpointBatch(ctx, [{ op: "delete", key: orphanKey }], guards).catch(() => undefined);
+    }
+  } catch {
+    // Fail closed on any unexpected inspection error.
+  }
+}
+
+function reconcileInteractiveIdleTimer(session: SessionRecord): void {
+  clearInteractiveIdleTimer(session);
+  const timeoutMs = runtimeSettings.interactiveIdleTimeoutMs;
+  if (timeoutMs <= 0) return;
+  if (
+    session.mode !== "interactive" ||
+    session.status !== "idle" ||
+    session.executionSettled ||
+    !session.externalSessionId ||
+    session.pendingInterventions.length > 0 ||
+    session.queue.length > 0 ||
+    Boolean(session.activeTurnId) ||
+    deletedSessionIds.has(session.cliSessionId) ||
+    !sessions.has(session.cliSessionId)
+  ) {
+    return;
+  }
+  const expectedGen = session.interactiveIdleGeneration;
+  session.interactiveIdleTimer = setTimeout(() => {
+    session.interactiveIdleTimer = undefined;
+    void hibernateIdleInteractiveSession(session.cliSessionId, expectedGen);
+  }, timeoutMs);
+  session.interactiveIdleTimer.unref?.();
+}
+
+async function hibernateIdleInteractiveSession(cliSessionId: string, expectedGen: number): Promise<void> {
+  const ctx = lifecycleContext;
+  if (!ctx || ctx.signal.aborted) return;
+  await withSessionMutationGate(cliSessionId, async () => {
+    const session = sessions.get(cliSessionId);
+    if (!session || session.interactiveIdleGeneration !== expectedGen) return;
+    if (
+      session.mode !== "interactive" ||
+      session.status !== "idle" ||
+      session.executionSettled ||
+      !session.externalSessionId ||
+      session.pendingInterventions.length > 0 ||
+      session.queue.length > 0 ||
+      Boolean(session.activeTurnId)
+    ) {
+      return;
+    }
+
+    const stopRes = await stopExistingAdapter(session, ctx.process);
+    if (!stopRes.executionSettled) {
+      session.lastError = stopRes.error ?? "Idle hibernation stop did not confirm execution settlement.";
+      recordEvent(session, "protocol.notice", `Idle hibernation deferred: ${session.lastError}`);
+      return;
+    }
+
+    const now = new Date().toISOString();
+    session.executionSettled = true;
+    session.status = "stopped";
+    session.endedAt = now;
+    session.updatedAt = now;
+    session.processId = "";
+    session.activeTurnId = undefined;
+    session.lastActivitySummary = "空闲休眠（可无缝续聊）";
+    pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
+    recordEvent(
+      session,
+      "process.exited",
+      `Idle interactive ${session.engine} subprocess hibernated after ${runtimeSettings.interactiveIdleTimeoutMs}ms (resumable via ${session.externalSessionId}).`,
+      { reason: "idle_hibernated", externalSessionId: session.externalSessionId }
+    );
+
+    if (ctx.checkpoints) {
+      try {
+        const committed = await commitSessionAtomically(ctx, cliSessionId, toPersisted(session), session.blockFullText, {
+          dehydrateAllTurns: true
+        });
+        evictLiveSessionToHistory(session, committed.persistedRecord);
+      } catch {
+        // Keep in sessions if checkpoint persistence fails.
+      }
+    }
+  });
 }
 
 function listAllSessionSummaries(): CliSessionSummary[] {
@@ -1826,8 +3271,10 @@ function startTranscriptTurn(
   prompt: string,
   options: { turnId?: string; clientMsgId?: string; attachments?: CliAttachmentRef[] } = {}
 ): CliTranscriptTurn {
+  clearInteractiveIdleTimer(session);
   const now = new Date().toISOString();
-  const turnIndex = session.turns.length + 1;
+  const lastHotTurnIndex = session.turns[session.turns.length - 1]?.turnIndex ?? 0;
+  const turnIndex = Math.max(session.coldHistory.maxTurnIndex, lastHotTurnIndex) + 1;
   const turn: CliTranscriptTurn = {
     turnIndex,
     ...(options.turnId ? { turnId: options.turnId } : {}),
@@ -1863,6 +3310,9 @@ function startTranscriptTurn(
     turn.blocks.push(block);
   }
   session.turns.push(turn);
+  session.coldHistory.maxTurnIndex = Math.max(session.coldHistory.maxTurnIndex, turnIndex);
+  const coldTurns = session.coldHistory.coldPages.reduce((sum, p) => sum + p.turnCount, 0);
+  session.coldHistory.totalTurnCount = Math.max(session.coldHistory.totalTurnCount, coldTurns + session.turns.length);
   pushDelta(
     session,
     {
@@ -2093,8 +3543,9 @@ function finalizeTurnCheckpointAsync(session: SessionRecord, turn: CliTranscript
       );
       if (!afterRef) return;
       const diff = await diffHiddenGitCheckpoints(ctx.process, resolvedCwd, beforeRef, afterRef);
-      turn.checkpoint = {
-        turnIndex: turn.turnIndex,
+      const liveTurn = session.turns.find((t) => t.turnIndex === turn.turnIndex) ?? turn;
+      liveTurn.checkpoint = {
+        turnIndex: liveTurn.turnIndex,
         beforeRef,
         afterRef,
         changedFiles: diff.changedFiles,
@@ -2104,8 +3555,8 @@ function finalizeTurnCheckpointAsync(session: SessionRecord, turn: CliTranscript
         session,
         {
           kind: "checkpoint.updated",
-          turnIndex: turn.turnIndex,
-          checkpoint: turn.checkpoint
+          turnIndex: liveTurn.turnIndex,
+          checkpoint: liveTurn.checkpoint
         },
         true
       );
@@ -2566,6 +4017,7 @@ function applyParsedAction(session: SessionRecord, action: ParsedProtocolAction)
     }
 
     case "intervention": {
+      clearInteractiveIdleTimer(session);
       session.pendingInterventions.push(action.intervention);
       session.status = "needs_intervention";
       const turn = ensureCurrentTurn(session);
@@ -2716,6 +4168,7 @@ function applyParsedAction(session: SessionRecord, action: ParsedProtocolAction)
       if (action.status === "completed") {
         scheduleQueueDrain(session);
       }
+      reconcileInteractiveIdleTimer(session);
       return;
     }
 
@@ -2747,6 +4200,7 @@ function handleExternalHostSettled(
   signal?: string
 ): void {
   if (session.executionSettled || deletedSessionIds.has(session.cliSessionId) || !sessions.has(session.cliSessionId)) return;
+  clearInteractiveIdleTimer(session);
   session.executionSettled = true;
   session.exitCode = exitCode;
   session.signal = signal;
@@ -2782,15 +4236,94 @@ function handleExternalHostSettled(
   schedulePersist({ sessionId: session.cliSessionId });
 }
 
+function consumeBoundedTextLines(
+  currentBuffer: string,
+  overflowed: boolean,
+  chunk: string,
+  flushPartial: boolean,
+  maxBytes: number
+): {
+  lines: string[];
+  nextBuffer: string;
+  nextOverflowed: boolean;
+  droppedLines: number;
+} {
+  const lines: string[] = [];
+  let buf = currentBuffer;
+  let isOverflowed = overflowed;
+  let droppedLines = 0;
+
+  let cursor = 0;
+  while (cursor < chunk.length) {
+    const nlIdx = chunk.indexOf("\n", cursor);
+    if (nlIdx < 0) {
+      const rem = chunk.slice(cursor);
+      if (!isOverflowed) {
+        if (Buffer.byteLength(buf, "utf8") + Buffer.byteLength(rem, "utf8") > maxBytes) {
+          buf = "";
+          isOverflowed = true;
+          droppedLines += 1;
+        } else {
+          buf += rem;
+        }
+      }
+      cursor = chunk.length;
+    } else {
+      const segment = chunk.slice(cursor, nlIdx).replace(/\r$/, "");
+      cursor = nlIdx + 1;
+      if (isOverflowed) {
+        isOverflowed = false;
+        buf = "";
+        continue;
+      }
+      const totalBytes = Buffer.byteLength(buf, "utf8") + Buffer.byteLength(segment, "utf8");
+      if (totalBytes > maxBytes) {
+        buf = "";
+        droppedLines += 1;
+        continue;
+      }
+      lines.push(buf + segment);
+      buf = "";
+    }
+  }
+
+  if (flushPartial) {
+    if (!isOverflowed && buf.length > 0) {
+      if (Buffer.byteLength(buf, "utf8") <= maxBytes) {
+        lines.push(buf.replace(/\r$/, ""));
+      } else {
+        droppedLines += 1;
+      }
+    }
+    buf = "";
+    isOverflowed = false;
+  }
+
+  return { lines, nextBuffer: buf, nextOverflowed: isOverflowed, droppedLines };
+}
+
 function processStdoutLines(session: SessionRecord, chunk: string, flushPartial = false): void {
   if (chunk) {
     session.rawStdoutTail = appendTail(session.rawStdoutTail, chunk);
-    session.stdoutLineBuffer += chunk;
   }
-  const parts = session.stdoutLineBuffer.split(/\r?\n/);
-  session.stdoutLineBuffer = flushPartial ? "" : (parts.pop() ?? "");
+  const maxBytes = effectiveMaxLineBufferBytes();
+  const consumed = consumeBoundedTextLines(
+    session.stdoutLineBuffer,
+    Boolean(session.stdoutLineOverflowed),
+    chunk,
+    flushPartial,
+    maxBytes
+  );
+  session.stdoutLineBuffer = consumed.nextBuffer;
+  session.stdoutLineOverflowed = consumed.nextOverflowed;
+  if (consumed.droppedLines > 0) {
+    session.truncatedLog = true;
+    const notice = `Dropped ${consumed.droppedLines} oversized stdout line(s) exceeding ${maxBytes} bytes limit.`;
+    session.rawStderrTail = appendTail(session.rawStderrTail, `${notice}\n`);
+    recordEvent(session, "process.truncated", notice, { stream: "stdout", maxBytes, droppedLines: consumed.droppedLines });
+  }
   const makeInterventionId = () => `int_${randomUUID().slice(0, 12)}`;
-  for (const line of parts) {
+  for (const line of consumed.lines) {
     if (!line.trim()) continue;
     const nowIso = new Date().toISOString();
     const actions =
@@ -2816,11 +4349,24 @@ function processStderrLines(session: SessionRecord, chunk: string, flushPartial 
   if (cleanedChunk) {
     session.updatedAt = new Date().toISOString();
     session.rawStderrTail = appendTail(session.rawStderrTail, cleanedChunk);
-    session.stderrLineBuffer += cleanedChunk;
   }
-  const parts = session.stderrLineBuffer.split(/\r?\n/);
-  session.stderrLineBuffer = flushPartial ? "" : (parts.pop() ?? "");
-  for (const line of parts) {
+  const maxBytes = effectiveMaxLineBufferBytes();
+  const consumed = consumeBoundedTextLines(
+    session.stderrLineBuffer,
+    Boolean(session.stderrLineOverflowed),
+    cleanedChunk,
+    flushPartial,
+    maxBytes
+  );
+  session.stderrLineBuffer = consumed.nextBuffer;
+  session.stderrLineOverflowed = consumed.nextOverflowed;
+  if (consumed.droppedLines > 0) {
+    session.truncatedLog = true;
+    const notice = `Dropped ${consumed.droppedLines} oversized stderr line(s) exceeding ${maxBytes} bytes limit.`;
+    session.rawStderrTail = appendTail(session.rawStderrTail, `${notice}\n`);
+    recordEvent(session, "process.truncated", notice, { stream: "stderr", maxBytes, droppedLines: consumed.droppedLines });
+  }
+  for (const line of consumed.lines) {
     const trimmed = stripAnsi(line).trim();
     if (!trimmed) continue;
     recordEvent(session, "process.stderr", truncateText(trimmed, 600), undefined, {
@@ -2917,11 +4463,13 @@ function startBackgroundReader(session: SessionRecord, boundProcessId: string): 
           }
           if (stdoutDropped) {
             session.stdoutLineBuffer = "";
+            session.stdoutLineOverflowed = false;
             const nl = stdoutChunk.indexOf("\n");
             stdoutChunk = nl >= 0 ? stdoutChunk.slice(nl + 1) : "";
           }
           if (stderrDropped) {
             session.stderrLineBuffer = "";
+            session.stderrLineOverflowed = false;
             const nl = stderrChunk.indexOf("\n");
             stderrChunk = nl >= 0 ? stderrChunk.slice(nl + 1) : "";
           }
@@ -2965,28 +4513,80 @@ function startBackgroundReader(session: SessionRecord, boundProcessId: string): 
 // Engine Launch Orchestration (Shared Codex, Claude Agent SDK, Universal ACP, Agy)
 // ============================================================================
 
-async function stopExistingAdapter(session: SessionRecord, processClient: PluginServiceContext["process"]): Promise<void> {
+async function stopExistingAdapter(
+  session: SessionRecord,
+  processClient: PluginServiceContext["process"]
+): Promise<{ executionSettled: boolean; error?: string }> {
+  clearInteractiveIdleTimer(session);
   const hadManagedAdapter = Boolean(session.codexHost || session.claudeSession || session.acpSession);
+  let allSettled = true;
+  const errors: string[] = [];
+
   if (session.codexHost) {
     const host = session.codexHost;
-    session.codexHost = undefined;
     if (session.externalSessionId) {
       host.detachThread(session.externalSessionId);
     }
-    await codexPool.stopHostIfIdle(host, processClient).catch(() => undefined);
+    try {
+      const res = await codexPool.stopHostIfIdle(host, processClient);
+      if (!res.executionSettled) {
+        allSettled = false;
+        errors.push(res.error ?? "Shared Codex host stop did not confirm execution settlement.");
+      } else {
+        session.codexHost = undefined;
+      }
+    } catch (err) {
+      allSettled = false;
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
   if (session.claudeSession) {
-    await session.claudeSession.stop().catch(() => undefined);
-    session.claudeSession = undefined;
+    try {
+      const res = await session.claudeSession.stop(processClient);
+      if (!res.executionSettled) {
+        allSettled = false;
+        errors.push(res.error ?? "Claude SDK session stop did not confirm execution settlement.");
+      } else {
+        session.claudeSession = undefined;
+      }
+    } catch (err) {
+      allSettled = false;
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
   if (session.acpSession) {
-    await session.acpSession.stop(processClient).catch(() => undefined);
-    session.acpSession = undefined;
+    try {
+      const res = await session.acpSession.stop(processClient);
+      if (!res.executionSettled) {
+        allSettled = false;
+        errors.push(res.error ?? "ACP session stop did not confirm execution settlement.");
+      } else {
+        session.acpSession = undefined;
+      }
+    } catch (err) {
+      allSettled = false;
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
   if (!hadManagedAdapter && session.processId && !session.executionSettled) {
-    await processClient.stop(session.processId).catch(() => undefined);
+    try {
+      const snap = await processClient.stop(session.processId);
+      if (snap.executionSettled !== true) {
+        allSettled = false;
+        errors.push(`Process ${session.processId} stop did not confirm execution settlement (state=${snap.state}).`);
+      }
+    } catch (err) {
+      allSettled = false;
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
-  session.executionSettled = true;
+
+  if (allSettled) {
+    session.executionSettled = true;
+    return { executionSettled: true };
+  }
+  session.executionSettled = false;
+  return { executionSettled: false, error: errors.join("; ") };
 }
 
 function buildEffectivePromptWithHandoff(session: SessionRecord, prompt: string): string {
@@ -3014,7 +4614,12 @@ async function launchEngineProcess(
   const effectivePrompt = displayPrompt ? buildEffectivePromptWithHandoff(session, displayPrompt) : "";
   const resolvedCwd = path.resolve(session.executionWorkspace, session.cwdRelative);
 
-  await stopExistingAdapter(session, callContext.process);
+  const stopRes = await stopExistingAdapter(session, callContext.process);
+  if (!stopRes.executionSettled) {
+    throw new Error(
+      `Previous ${session.engine} process is still unsettled pending settlement (${stopRes.error ?? "unconfirmed exit"}); confirm exit before relaunching.`
+    );
+  }
 
   session.executionSettled = false;
   session.truncatedLog = false;
@@ -3024,6 +4629,8 @@ async function launchEngineProcess(
   session.signal = undefined;
   session.stdoutLineBuffer = "";
   session.stderrLineBuffer = "";
+  session.stdoutLineOverflowed = false;
+  session.stderrLineOverflowed = false;
   session.status = "starting";
 
   const createdTurn = displayPrompt
@@ -3041,10 +4648,17 @@ async function launchEngineProcess(
   }
 
   let dispatchedToExternalAgent = false;
+  let acquiredCodexHost: CodexSharedHost | undefined;
   try {
     // 1. Codex interactive via single shared multi-thread `CodexSharedHost`
     if (session.engine === "codex" && session.mode === "interactive") {
-      const host = codexPool.getOrCreate(session.executionWorkspace, session.cwdRelative, session.extraArgs);
+      const host = await codexPool.acquireHost(
+        session.executionWorkspace,
+        session.cwdRelative,
+        session.extraArgs,
+        callContext.process
+      );
+      acquiredCodexHost = host;
       await host.ensureReady(callContext);
       session.codexHost = host;
       session.processId = host.processId;
@@ -3091,6 +4705,7 @@ async function launchEngineProcess(
           { threadId: started.threadId, cwd: resolvedCwd, sharedHost: true }
         );
         schedulePersist({ sessionId: session.cliSessionId });
+        reconcileInteractiveIdleTimer(session);
         return;
       }
 
@@ -3208,6 +4823,7 @@ async function launchEngineProcess(
         }
       );
       schedulePersist({ sessionId: session.cliSessionId });
+      if (session.status === "idle") reconcileInteractiveIdleTimer(session);
       return;
     }
 
@@ -3313,6 +4929,7 @@ async function launchEngineProcess(
           { externalSessionId: res.externalSessionId, protocolVersion: acpSession.protocolVersion }
         );
         schedulePersist({ sessionId: session.cliSessionId });
+        if (session.status === "idle") reconcileInteractiveIdleTimer(session);
       };
 
       try {
@@ -3371,6 +4988,7 @@ async function launchEngineProcess(
             }
             pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
             schedulePersist({ sessionId: session.cliSessionId });
+            if (session.status === "idle") reconcileInteractiveIdleTimer(session);
             return;
           } catch {
             await retryAcp.stop(callContext.process).catch(() => undefined);
@@ -3482,6 +5100,7 @@ async function launchEngineProcess(
         }
       );
       schedulePersist({ sessionId: session.cliSessionId });
+      if (session.status === "idle") reconcileInteractiveIdleTimer(session);
       return;
     }
 
@@ -3518,13 +5137,19 @@ async function launchEngineProcess(
       });
       pushDelta(session, { kind: "turn.upsert", turn: projectTurnForWire(session, createdTurn) }, true);
     }
-    await stopExistingAdapter(session, callContext.process).catch(() => undefined);
-    if (!dispatchedToExternalAgent) {
+    const cleanupStop = await stopExistingAdapter(session, callContext.process).catch((stopErr) => ({
+      executionSettled: false,
+      error: stopErr instanceof Error ? stopErr.message : String(stopErr)
+    }));
+    const codexUnconfirmed = Boolean(acquiredCodexHost && acquiredCodexHost.isSpawnUnconfirmed);
+    if (!dispatchedToExternalAgent && !codexUnconfirmed && cleanupStop.executionSettled) {
       session.executionSettled = true;
+    } else if (codexUnconfirmed || !cleanupStop.executionSettled) {
+      session.executionSettled = false;
     }
     pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
     schedulePersist({ sessionId: session.cliSessionId });
-    if (!dispatchedToExternalAgent) {
+    if (!dispatchedToExternalAgent && !codexUnconfirmed) {
       throw new ExternalCliPreDispatchError(friendly);
     }
     throw new Error(friendly);
@@ -3532,13 +5157,21 @@ async function launchEngineProcess(
 }
 
 function promoteHistorySession(record: CliPersistedSessionRecord): SessionRecord {
+  const sanitizedTurns = sanitizePersistedTurns(record.turns);
+  const coldHistory = cloneColdHistory(record.coldHistory ?? createEmptyColdHistory(sanitizedTurns));
+  const recoverable = isUnsettledRecoverablePersistedRecord(record);
+  const coldTurnCount = coldHistory.coldPages.reduce((sum, p) => sum + p.turnCount, 0);
   const session: SessionRecord = {
     cliSessionId: record.cliSessionId,
     engine: record.engine,
     mode: record.mode,
-    status: isTerminalCliStatus(record.status) ? record.status : "exited",
+    status: recoverable
+      ? record.status
+      : isTerminalCliStatus(record.status)
+        ? record.status
+        : "exited",
     ...(record.label ? { label: record.label } : {}),
-    processId: "",
+    processId: recoverable ? (record.processId ?? "") : "",
     executionWorkspace: record.executionWorkspace,
     cwdRelative: record.cwdRelative,
     isWorktree: record.isWorktree,
@@ -3546,6 +5179,7 @@ function promoteHistorySession(record: CliPersistedSessionRecord): SessionRecord
     ...(record.ownerRunId ? { ownerRunId: record.ownerRunId } : {}),
     ...(record.ownerAgentId ? { ownerAgentId: record.ownerAgentId } : {}),
     ...(record.externalSessionId ? { externalSessionId: record.externalSessionId } : {}),
+    ...(recoverable && record.activeTurnId ? { activeTurnId: record.activeTurnId } : {}),
     ...(record.model ? { model: record.model } : {}),
     ...(record.reasoningEffort ? { reasoningEffort: record.reasoningEffort } : {}),
     ...(record.approvalPolicy ? { approvalPolicy: record.approvalPolicy } : {}),
@@ -3559,17 +5193,18 @@ function promoteHistorySession(record: CliPersistedSessionRecord): SessionRecord
     ...(record.endedAt ? { endedAt: record.endedAt } : {}),
     ...(record.exitCode !== undefined ? { exitCode: record.exitCode } : {}),
     ...(record.signal ? { signal: record.signal } : {}),
-    executionSettled: true,
+    executionSettled: !recoverable,
     truncatedLog: false,
     nextSeq: 1,
-    completedTurns: record.turns.length,
+    completedTurns: Math.max(coldHistory.totalTurnCount, coldTurnCount + sanitizedTurns.length),
     events: [],
-    turns: sanitizePersistedTurns(record.turns),
+    turns: sanitizedTurns,
+    coldHistory,
     blockIndex: new Map(),
     blockFullText: new Map(),
     blockFullTextBytes: 0,
     blockOmitEmitAt: new Map(),
-    pendingInterventions: [],
+    pendingInterventions: recoverable ? (record.pendingInterventions ?? []).map((item) => ({ ...item })) : [],
     queue: [],
     queuePaused: false,
     currentTurnAssistantText: "",
@@ -3586,9 +5221,9 @@ function promoteHistorySession(record: CliPersistedSessionRecord): SessionRecord
     stdoutLineBuffer: "",
     stderrLineBuffer: "",
     writeChain: Promise.resolve(),
-    opChain: Promise.resolve(),
     waiters: new Set(),
     readerActive: false,
+    interactiveIdleGeneration: 0,
     deltaSeq: 0,
     pendingDeltas: [],
     recentDeltas: [],
@@ -3641,47 +5276,43 @@ async function waitForSession(
     signal?: AbortSignal;
   }
 ): Promise<Record<string, unknown>> {
-  const initialReason = evaluateWaitCondition(session, options.until, options.afterSeq);
-  let reason = initialReason;
-
-  if (!reason) {
-    reason = await new Promise<string>((resolve) => {
-      let done = false;
-      const finish = (value: string) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        session.waiters.delete(onUpdate);
-        options.signal?.removeEventListener("abort", onAbort);
-        resolve(value);
-      };
-      const onUpdate = () => {
-        const matched = evaluateWaitCondition(session, options.until, options.afterSeq);
-        if (matched) finish(matched);
-      };
-      const onAbort = () => finish("caller_aborted");
-      const timer = setTimeout(() => finish("timeout"), options.timeoutMs);
-      timer.unref?.();
-      session.waiters.add(onUpdate);
-      if (options.signal?.aborted) {
-        onAbort();
-        return;
-      }
-      options.signal?.addEventListener("abort", onAbort, { once: true });
-      onUpdate();
-    });
-  }
-
   const afterSeq = options.afterSeq ?? 0;
-  const events = session.events
-    .filter((item) => item.seq > afterSeq)
-    .slice(-options.eventLimit);
-
-  return {
+  const snapshotResult = (reason: string): Record<string, unknown> => ({
     reason,
     ...toSummary(session),
-    events
-  };
+    events: session.events.filter((item) => item.seq > afterSeq).slice(-options.eventLimit)
+  });
+
+  const initialReason = evaluateWaitCondition(session, options.until, options.afterSeq);
+  if (initialReason) {
+    return snapshotResult(initialReason);
+  }
+
+  return new Promise<Record<string, unknown>>((resolve) => {
+    let done = false;
+    const finish = (value: string) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      session.waiters.delete(onUpdate);
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve(snapshotResult(value));
+    };
+    const onUpdate = () => {
+      const matched = evaluateWaitCondition(session, options.until, options.afterSeq);
+      if (matched) finish(matched);
+    };
+    const onAbort = () => finish("caller_aborted");
+    const timer = setTimeout(() => finish("timeout"), options.timeoutMs);
+    timer.unref?.();
+    session.waiters.add(onUpdate);
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    onUpdate();
+  });
 }
 
 // ============================================================================
@@ -4551,6 +6182,7 @@ async function handleStart(
     completedTurns: 0,
     events: [],
     turns: [],
+    coldHistory: createEmptyColdHistory(),
     blockIndex: new Map(),
     blockFullText: new Map(),
     blockFullTextBytes: 0,
@@ -4566,9 +6198,9 @@ async function handleStart(
     stdoutLineBuffer: "",
     stderrLineBuffer: "",
     writeChain: Promise.resolve(),
-    opChain: Promise.resolve(),
     waiters: new Set(),
     readerActive: false,
+    interactiveIdleGeneration: 0,
     deltaSeq: 0,
     pendingDeltas: [],
     recentDeltas: [],
@@ -4875,7 +6507,8 @@ async function handleSteer(
     };
   }
 
-  const opResult: Record<string, unknown> = await withSessionOperation<Record<string, unknown>>(session, async () => {
+  const opResult: Record<string, unknown> = await withSessionMutationGate<Record<string, unknown>>(cliSessionId, async () => {
+    clearInteractiveIdleTimer(session);
     const previousModel = session.model;
     const previousEffort = session.reasoningEffort;
     const modelChanged = Boolean(requestedModel && requestedModel !== session.model);
@@ -4911,7 +6544,7 @@ async function handleSteer(
 
     const trigger: CliTranscriptTurn["trigger"] = fromQueue
       ? "queued"
-      : session.turns.length === 0
+      : session.turns.length === 0 && session.coldHistory.totalTurnCount === 0
         ? "initial"
         : "steer";
 
@@ -5248,7 +6881,10 @@ async function handleSteer(
 
       if (alive && agyFlagsChanged && session.externalSessionId) {
         markActiveTurnInterrupted(session);
-        await callContext.process.stop(session.processId).catch(() => undefined);
+        const stopSnap = await callContext.process.stop(session.processId);
+        if (stopSnap.executionSettled !== true) {
+          throw new Error(`Antigravity process ${session.processId} stop did not confirm execution settlement.`);
+        }
         session.executionSettled = true;
         await launchEngineProcess(session, callContext, {
           prompt: message,
@@ -5294,7 +6930,10 @@ async function handleSteer(
           );
         }
         markActiveTurnInterrupted(session);
-        await callContext.process.stop(session.processId).catch(() => undefined);
+        const stopSnap = await callContext.process.stop(session.processId);
+        if (stopSnap.executionSettled !== true) {
+          throw new Error(`Antigravity process ${session.processId} stop did not confirm execution settlement.`);
+        }
         session.executionSettled = true;
         await launchEngineProcess(session, callContext, {
           prompt: message,
@@ -5370,7 +7009,10 @@ async function handleSteer(
 
     // 5. Generic oneshot respawn
     if (!session.executionSettled && strategy === "interrupt_and_resume") {
-      await callContext.process.stop(session.processId).catch(() => undefined);
+      const stopSnap = await callContext.process.stop(session.processId);
+      if (stopSnap.executionSettled !== true) {
+        throw new Error(`Process ${session.processId} stop did not confirm execution settlement.`);
+      }
       session.executionSettled = true;
     }
     if (!session.executionSettled) {
@@ -5402,7 +7044,7 @@ async function handleRespond(
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(input.cliSessionId);
   if (!cliSessionId) throw new ExternalCliPreDispatchError("cliSessionId is required.");
-  const session = requireActiveOrPromotedSession(cliSessionId, false);
+  const session = requireActiveOrPromotedSession(cliSessionId, true);
   if (session.executionSettled || isTerminalCliStatus(session.status)) {
     throw new ExternalCliPreDispatchError(`CLI session ${cliSessionId} is already settled (${session.status}).`);
   }
@@ -5416,6 +7058,20 @@ async function handleRespond(
       interventionId
         ? `Pending intervention not found: ${interventionId}`
         : `Session ${cliSessionId} has no pending interventions.`
+    );
+  }
+
+  const hasLiveChannel =
+    session.engine === "codex" && session.mode === "interactive"
+      ? Boolean(session.codexHost && !session.codexHost.retired)
+      : session.engine === "claude" && session.mode === "interactive"
+        ? Boolean(session.claudeSession)
+        : isAcpEngine(session.engine) && session.mode === "interactive"
+          ? Boolean(session.acpSession && !session.acpSession.closed)
+          : Boolean(session.readerActive && session.processId && session.processId !== "settled-history");
+  if (!hasLiveChannel) {
+    throw new ExternalCliPreDispatchError(
+      `Session ${cliSessionId} has a recovered pending intervention but no live interactive process channel; resume or restart the session before responding.`
     );
   }
 
@@ -5687,18 +7343,114 @@ async function handleStop(
   }
 
   // mode === "kill": explicitly purge subscriptions so caller-initiated kill produces zero ghost wakes.
+  clearInteractiveIdleTimer(session);
   const purgedSubscriptionIds = purgeSubscriptionsForSession(session.cliSessionId);
   const purgedFields = purgedSubscriptionIds.length > 0 ? { purgedSubscriptionIds } : {};
 
   if (session.codexHost) {
     const host = session.codexHost;
-    session.codexHost = undefined;
     if (session.externalSessionId) {
       await host.unsubscribeThread(callContext, session.externalSessionId);
     }
-    session.executionSettled = true;
+    const stopRes = await codexPool.stopHostIfIdle(host, callContext.process);
+    if (stopRes.executionSettled) {
+      session.codexHost = undefined;
+      session.executionSettled = true;
+      session.status = "stopped";
+      session.endedAt = session.endedAt ?? new Date().toISOString();
+      session.activeTurnId = undefined;
+      session.pendingInterventions = [];
+      const lastTurn = session.turns[session.turns.length - 1];
+      if (lastTurn && (lastTurn.status === "running" || lastTurn.status === "needs_intervention")) {
+        lastTurn.status = "interrupted";
+        lastTurn.endedAt = session.endedAt;
+        pushDelta(session, { kind: "turn.upsert", turn: projectTurnForWire(session, lastTurn) }, true);
+      }
+      pushDelta(session, { kind: "interventions.set", items: [] }, true);
+      pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
+      recordEvent(session, "process.exited", "Codex thread closed and unsubscribed.", {
+        stopMode: "kill",
+        remainingSharedThreads: host.activeThreadCount
+      });
+    } else {
+      session.executionSettled = false;
+      session.lastError = stopRes.error ?? "Shared Codex host stop did not confirm execution settlement.";
+      pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
+      recordEvent(session, "protocol.notice", `Codex kill did not confirm execution settlement: ${session.lastError}`);
+    }
+    schedulePersist({ sessionId: session.cliSessionId });
+    return {
+      stopped: stopRes.executionSettled,
+      stopMode: "kill",
+      ...(stopRes.error ? { error: stopRes.error } : {}),
+      ...purgedFields,
+      ...toSummary(session)
+    };
+  }
+
+  if (session.claudeSession) {
+    const sdk = session.claudeSession;
+    const stopRes = await sdk.stop(callContext.process);
+    if (stopRes.executionSettled) {
+      session.claudeSession = undefined;
+      session.executionSettled = true;
+      session.status = "stopped";
+      session.endedAt = session.endedAt ?? new Date().toISOString();
+      session.activeTurnId = undefined;
+      session.pendingInterventions = [];
+      pushDelta(session, { kind: "interventions.set", items: [] }, true);
+      pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
+      recordEvent(session, "process.exited", "Claude SDK session terminated.", { stopMode: "kill" });
+    } else {
+      session.executionSettled = false;
+      session.lastError = stopRes.error ?? "Claude SDK stop did not confirm execution settlement.";
+      pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
+    }
+    schedulePersist({ sessionId: session.cliSessionId });
+    return {
+      stopped: stopRes.executionSettled,
+      stopMode: "kill",
+      ...(stopRes.error ? { error: stopRes.error } : {}),
+      ...purgedFields,
+      ...toSummary(session)
+    };
+  }
+
+  if (session.acpSession) {
+    const acp = session.acpSession;
+    const stopRes = await acp.stop(callContext.process);
+    if (stopRes.executionSettled) {
+      session.acpSession = undefined;
+      session.executionSettled = true;
+      session.status = "stopped";
+      session.endedAt = session.endedAt ?? new Date().toISOString();
+      session.activeTurnId = undefined;
+      session.pendingInterventions = [];
+      pushDelta(session, { kind: "interventions.set", items: [] }, true);
+      pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
+      recordEvent(session, "process.exited", `${session.engine} ACP session terminated.`, { stopMode: "kill" });
+    } else {
+      session.executionSettled = false;
+      session.lastError = stopRes.error ?? `${session.engine} ACP stop did not confirm execution settlement.`;
+      pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
+    }
+    schedulePersist({ sessionId: session.cliSessionId });
+    return {
+      stopped: stopRes.executionSettled,
+      stopMode: "kill",
+      ...(stopRes.error ? { error: stopRes.error } : {}),
+      ...purgedFields,
+      ...toSummary(session)
+    };
+  }
+
+  const snapshot = await callContext.process.stop(session.processId);
+  session.executionSettled = snapshot.executionSettled === true;
+  if (session.executionSettled) {
     session.status = "stopped";
     session.endedAt = session.endedAt ?? new Date().toISOString();
+    session.exitCode = snapshot.exitCode;
+    session.signal = snapshot.signal;
     session.activeTurnId = undefined;
     session.pendingInterventions = [];
     const lastTurn = session.turns[session.turns.length - 1];
@@ -5707,74 +7459,17 @@ async function handleStop(
       lastTurn.endedAt = session.endedAt;
       pushDelta(session, { kind: "turn.upsert", turn: projectTurnForWire(session, lastTurn) }, true);
     }
-    // If no other Codex threads remain on this shared host, cleanly retire the shared process.
-    await codexPool.stopHostIfIdle(host, callContext.process);
     pushDelta(session, { kind: "interventions.set", items: [] }, true);
-    pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
-    recordEvent(session, "process.exited", "Codex thread closed and unsubscribed.", {
-      stopMode: "kill",
-      remainingSharedThreads: host.activeThreadCount
-    });
-    schedulePersist({ sessionId: session.cliSessionId });
-    return { stopped: true, stopMode: "kill", ...purgedFields, ...toSummary(session) };
   }
-
-  if (session.claudeSession) {
-    const sdk = session.claudeSession;
-    session.claudeSession = undefined;
-    await sdk.stop();
-    session.executionSettled = true;
-    session.status = "stopped";
-    session.endedAt = session.endedAt ?? new Date().toISOString();
-    session.activeTurnId = undefined;
-    session.pendingInterventions = [];
-    pushDelta(session, { kind: "interventions.set", items: [] }, true);
-    pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
-    recordEvent(session, "process.exited", "Claude SDK session terminated.", { stopMode: "kill" });
-    schedulePersist({ sessionId: session.cliSessionId });
-    return { stopped: true, stopMode: "kill", ...purgedFields, ...toSummary(session) };
-  }
-
-  if (session.acpSession) {
-    const acp = session.acpSession;
-    session.acpSession = undefined;
-    await acp.stop(callContext.process);
-    session.executionSettled = true;
-    session.status = "stopped";
-    session.endedAt = session.endedAt ?? new Date().toISOString();
-    session.activeTurnId = undefined;
-    session.pendingInterventions = [];
-    pushDelta(session, { kind: "interventions.set", items: [] }, true);
-    pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
-    recordEvent(session, "process.exited", `${session.engine} ACP session terminated.`, { stopMode: "kill" });
-    schedulePersist({ sessionId: session.cliSessionId });
-    return { stopped: true, stopMode: "kill", ...purgedFields, ...toSummary(session) };
-  }
-
-  const snapshot = await callContext.process.stop(session.processId);
-  session.executionSettled = snapshot.executionSettled;
-  session.status = "stopped";
-  session.endedAt = session.endedAt ?? new Date().toISOString();
-  session.exitCode = snapshot.exitCode;
-  session.signal = snapshot.signal;
-  session.activeTurnId = undefined;
-  session.pendingInterventions = [];
-  const lastTurn = session.turns[session.turns.length - 1];
-  if (lastTurn && (lastTurn.status === "running" || lastTurn.status === "needs_intervention")) {
-    lastTurn.status = "interrupted";
-    lastTurn.endedAt = session.endedAt;
-    pushDelta(session, { kind: "turn.upsert", turn: projectTurnForWire(session, lastTurn) }, true);
-  }
-  pushDelta(session, { kind: "interventions.set", items: [] }, true);
   pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
   recordEvent(session, "process.exited", `External ${session.engine} process group killed.`, {
     stopMode: "kill",
-    executionSettled: snapshot.executionSettled,
+    executionSettled: session.executionSettled,
     ...(snapshot.exitCode !== undefined ? { exitCode: snapshot.exitCode } : {}),
     ...(snapshot.signal ? { signal: snapshot.signal } : {})
   });
   schedulePersist({ sessionId: session.cliSessionId });
-  return { stopped: snapshot.executionSettled, stopMode: "kill", ...purgedFields, ...toSummary(session) };
+  return { stopped: session.executionSettled, stopMode: "kill", ...purgedFields, ...toSummary(session) };
 }
 
 // ============================================================================
@@ -5894,75 +7589,125 @@ async function handleSetModes(
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(payload.cliSessionId);
   if (!cliSessionId) throw new Error("cliSessionId is required.");
-  const session = requireActiveOrPromotedSession(cliSessionId, true);
 
-  const permissionMode = isCliPermissionMode(payload.permissionMode) ? payload.permissionMode : undefined;
-  const requestedInteractionMode = isCliInteractionMode(payload.interactionMode) ? payload.interactionMode : undefined;
-  const requestedServiceTier = isCliServiceTier(payload.serviceTier) ? payload.serviceTier : undefined;
-  const model = asNonEmptyString(payload.model);
-  const requestedReasoningEffort = isCliReasoningEffort(payload.reasoningEffort) ? payload.reasoningEffort : undefined;
+  return withSessionMutationGate(cliSessionId, async () => {
+    if (quarantinedCorruptSessions.has(cliSessionId)) {
+      throw makeCorruptManifestError(cliSessionId, "cannot mutate modes on a quarantined corrupt session");
+    }
+    const live = sessions.get(cliSessionId);
+    const hist = historyRecords.get(cliSessionId);
+    if (!live && !hist) {
+      throw new ExternalCliPreDispatchError(`Managed CLI session not found: ${cliSessionId}`);
+    }
+    const engine = live ? live.engine : hist!.engine;
 
-  const cap = ENGINE_CAPABILITIES[session.engine];
-  const unsupportedOptions = evaluateUnsupportedRequestOptions(session.engine, {
-    ...(requestedReasoningEffort ? { reasoningEffort: requestedReasoningEffort } : {}),
-    ...(requestedServiceTier === "fast" ? { serviceTier: "fast" } : {}),
-    ...(requestedInteractionMode === "plan" ? { interactionMode: "plan" } : {})
-  });
-  const interactionMode = cap.planMode ? requestedInteractionMode : requestedInteractionMode === "default" ? "default" : undefined;
-  const serviceTier = cap.supportsFastMode ? requestedServiceTier : requestedServiceTier === "default" ? "default" : undefined;
-  const reasoningEffort = cap.supportsReasoningEffort ? requestedReasoningEffort : undefined;
+    const permissionMode = isCliPermissionMode(payload.permissionMode) ? payload.permissionMode : undefined;
+    const requestedInteractionMode = isCliInteractionMode(payload.interactionMode) ? payload.interactionMode : undefined;
+    const requestedServiceTier = isCliServiceTier(payload.serviceTier) ? payload.serviceTier : undefined;
+    const model = asNonEmptyString(payload.model);
+    const requestedReasoningEffort = isCliReasoningEffort(payload.reasoningEffort) ? payload.reasoningEffort : undefined;
 
-  if (permissionMode) {
-    session.permissionMode = permissionMode;
-    session.approvalPolicy = undefined;
-  }
-  if (interactionMode) session.interactionMode = interactionMode;
-  if (serviceTier) session.serviceTier = serviceTier;
-  if (model) {
-    session.model = model;
-    recordObservedModel(session.engine, model);
-  }
-  if (reasoningEffort) session.reasoningEffort = reasoningEffort;
+    const cap = ENGINE_CAPABILITIES[engine];
+    const unsupportedOptions = evaluateUnsupportedRequestOptions(engine, {
+      ...(requestedReasoningEffort ? { reasoningEffort: requestedReasoningEffort } : {}),
+      ...(requestedServiceTier === "fast" ? { serviceTier: "fast" } : {}),
+      ...(requestedInteractionMode === "plan" ? { interactionMode: "plan" } : {})
+    });
+    const interactionMode = cap.planMode
+      ? requestedInteractionMode
+      : requestedInteractionMode === "default"
+        ? "default"
+        : undefined;
+    const serviceTier = cap.supportsFastMode
+      ? requestedServiceTier
+      : requestedServiceTier === "default"
+        ? "default"
+        : undefined;
+    const reasoningEffort = cap.supportsReasoningEffort ? requestedReasoningEffort : undefined;
 
-  let appliedLive = false;
-  if (session.codexHost && !session.codexHost.retired && session.externalSessionId) {
-    if (serviceTier || model || reasoningEffort) {
-      await session.codexHost
-        .updateThreadSettings(callContext, session.externalSessionId, {
-          ...(serviceTier ? { serviceTier } : {}),
-          ...(model ? { model } : {}),
-          ...(reasoningEffort ? { reasoningEffort } : {})
-        })
-        .then(() => {
-          appliedLive = true;
-        })
-        .catch(() => undefined);
-    } else {
+    const persistCtx = lifecycleContext ?? callContext;
+    const now = new Date().toISOString();
+    const baseCandidate: CliPersistedSessionRecord = live ? toPersisted(live) : { ...hist! };
+    const nextCandidate: CliPersistedSessionRecord = {
+      ...baseCandidate,
+      updatedAt: now,
+      ...(permissionMode ? { permissionMode, approvalPolicy: undefined } : {}),
+      ...(interactionMode ? { interactionMode } : {}),
+      ...(serviceTier ? { serviceTier } : {}),
+      ...(model ? { model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {})
+    };
+
+    // Sync-Before-Ack: durably commit mode change before mutating memory or returning success.
+    const committed = await commitSessionAtomically(
+      persistCtx,
+      cliSessionId,
+      nextCandidate,
+      live ? live.blockFullText : new Map(),
+      { dehydrateAllTurns: !live && Boolean(hist?.turnsColdOnDisk) }
+    );
+
+    if (model) recordObservedModel(engine, model);
+
+    if (!live) {
+      historyRecords.set(cliSessionId, committed.persistedRecord);
+      return {
+        appliedLive: false,
+        ...(unsupportedOptions.length > 0 ? { unsupported: true, unsupportedOptions } : {}),
+        summary: historyToSummary(committed.persistedRecord)
+      };
+    }
+
+    if (permissionMode) {
+      live.permissionMode = permissionMode;
+      live.approvalPolicy = undefined;
+    }
+    if (interactionMode) live.interactionMode = interactionMode;
+    if (serviceTier) live.serviceTier = serviceTier;
+    if (model) live.model = model;
+    if (reasoningEffort) live.reasoningEffort = reasoningEffort;
+    live.updatedAt = now;
+    syncLiveSessionAfterCommit(live, committed);
+
+    let appliedLive = false;
+    if (live.codexHost && !live.codexHost.retired && live.externalSessionId) {
+      if (serviceTier || model || reasoningEffort) {
+        await live.codexHost
+          .updateThreadSettings(callContext, live.externalSessionId, {
+            ...(serviceTier ? { serviceTier } : {}),
+            ...(model ? { model } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {})
+          })
+          .then(() => {
+            appliedLive = true;
+          })
+          .catch(() => undefined);
+      } else {
+        appliedLive = true;
+      }
+    } else if (live.claudeSession) {
+      const res = await live.claudeSession.setLiveModes({
+        ...(model ? { model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(interactionMode ? { interactionMode } : {})
+      });
+      appliedLive = res.appliedLive;
+    } else if (live.acpSession && !live.acpSession.closed) {
+      if (permissionMode) live.acpSession.setPermissionMode(permissionMode);
+      if (model) await live.acpSession.setModel(callContext, model).catch(() => undefined);
+      if (reasoningEffort) await live.acpSession.setReasoningEffort(callContext, reasoningEffort).catch(() => undefined);
+      if (interactionMode) await live.acpSession.setMode(callContext, interactionMode).catch(() => undefined);
       appliedLive = true;
     }
-  } else if (session.claudeSession) {
-    const res = await session.claudeSession.setLiveModes({
-      ...(model ? { model } : {}),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      ...(permissionMode ? { permissionMode } : {}),
-      ...(interactionMode ? { interactionMode } : {})
-    });
-    appliedLive = res.appliedLive;
-  } else if (session.acpSession && !session.acpSession.closed) {
-    if (permissionMode) session.acpSession.setPermissionMode(permissionMode);
-    if (model) await session.acpSession.setModel(callContext, model).catch(() => undefined);
-    if (reasoningEffort) await session.acpSession.setReasoningEffort(callContext, reasoningEffort).catch(() => undefined);
-    if (interactionMode) await session.acpSession.setMode(callContext, interactionMode).catch(() => undefined);
-    appliedLive = true;
-  }
 
-  pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
-  schedulePersist({ sessionId: session.cliSessionId });
-  return {
-    appliedLive,
-    ...(unsupportedOptions.length > 0 ? { unsupported: true, unsupportedOptions } : {}),
-    summary: toSummary(session)
-  };
+    pushDelta(live, { kind: "session.status", summary: toRailSummary(live) }, true);
+    return {
+      appliedLive,
+      ...(unsupportedOptions.length > 0 ? { unsupported: true, unsupportedOptions } : {}),
+      summary: toSummary(live)
+    };
+  });
 }
 
 async function handleCompact(
@@ -5999,11 +7744,21 @@ async function handleFork(
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(payload.cliSessionId);
   if (!cliSessionId) throw new Error("cliSessionId is required.");
-  const source = requireActiveOrPromotedSession(cliSessionId, true);
-  const atTurnIndex = asBoundedInt(payload.atTurnIndex, source.turns.length, 0, Math.max(0, source.turns.length));
-  const copiedTurns = source.turns
-    .filter((t) => t.turnIndex <= atTurnIndex)
-    .map((t) => ({ ...t, blocks: t.blocks.map((b) => ({ ...b })) }));
+  const sourceLive = sessions.get(cliSessionId);
+  const sourceHist = historyRecords.get(cliSessionId);
+  const source = sourceLive ?? sourceHist;
+  if (!source) {
+    throw new ExternalCliPreDispatchError(`Managed CLI session not found: ${cliSessionId}`);
+  }
+  const sourceBundle = await loadSessionHistoryBundle(lifecycleContext ?? callContext, cliSessionId, {
+    includeHotBlockPages: true
+  });
+  const maxTurnIndex = Math.max(
+    sourceBundle.coldHistory.maxTurnIndex,
+    sourceBundle.turns[sourceBundle.turns.length - 1]?.turnIndex ?? 0
+  );
+  const atTurnIndex = asBoundedInt(payload.atTurnIndex, maxTurnIndex, 0, Math.max(0, maxTurnIndex));
+  const copiedTurns = cloneTurnsDeep(sourceBundle.turns.filter((t) => t.turnIndex <= atTurnIndex));
   const lastCopiedTurn = copiedTurns[copiedTurns.length - 1];
   const label = asNonEmptyString(payload.label) ?? `${source.label ?? source.cliSessionId} · 分支`;
   const resolvedCwd = path.resolve(source.executionWorkspace, source.cwdRelative);
@@ -6026,11 +7781,11 @@ async function handleFork(
     ...(source.model ? { model: source.model } : {}),
     ...(source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
     ...(source.approvalPolicy ? { approvalPolicy: source.approvalPolicy } : {}),
-    permissionMode: source.permissionMode,
-    interactionMode: source.interactionMode,
-    serviceTier: source.serviceTier,
+    permissionMode: source.permissionMode ?? mapApprovalPolicyToPermissionMode(source.approvalPolicy),
+    interactionMode: source.interactionMode ?? "default",
+    serviceTier: source.serviceTier ?? "default",
     ...(source.sandbox ? { sandbox: source.sandbox } : {}),
-    extraArgs: [...source.extraArgs],
+    extraArgs: [...(source.extraArgs ?? [])],
     createdAt: now,
     updatedAt: now,
     executionSettled: true,
@@ -6039,6 +7794,7 @@ async function handleFork(
     completedTurns: copiedTurns.length,
     events: [],
     turns: copiedTurns,
+    coldHistory: createEmptyColdHistory(copiedTurns),
     blockIndex: new Map(),
     blockFullText: new Map(),
     blockFullTextBytes: 0,
@@ -6055,9 +7811,9 @@ async function handleFork(
     stdoutLineBuffer: "",
     stderrLineBuffer: "",
     writeChain: Promise.resolve(),
-    opChain: Promise.resolve(),
     waiters: new Set(),
     readerActive: false,
+    interactiveIdleGeneration: 0,
     deltaSeq: 0,
     pendingDeltas: [],
     recentDeltas: [],
@@ -6065,12 +7821,25 @@ async function handleFork(
     lastRailFingerprint: "",
     drainingQueue: false
   };
+  for (const turn of copiedTurns) {
+    for (const block of turn.blocks) {
+      const full = sourceBundle.fullBlockTexts.get(block.id);
+      if (full !== undefined && full.length > block.text.length) {
+        setBlockFullText(forked, block.id, full);
+      }
+    }
+  }
 
   let forkMode = "portable_handoff";
 
   if (source.engine === "codex" && source.externalSessionId) {
     try {
-      const host = codexPool.getOrCreate(forked.executionWorkspace, forked.cwdRelative, forked.extraArgs);
+      const host = await codexPool.acquireHost(
+        forked.executionWorkspace,
+        forked.cwdRelative,
+        forked.extraArgs,
+        callContext.process
+      );
       await host.ensureReady(callContext);
       const res = await host.forkThread(callContext, {
         threadId: source.externalSessionId,
@@ -6143,6 +7912,9 @@ async function handleFork(
     forkMode
   });
   schedulePersist({ sessionId: newId });
+  if (forked.status === "idle" && !forked.executionSettled) {
+    reconcileInteractiveIdleTimer(forked);
+  }
   await safeEmitEvent(callContext, "focus.changed", { focusedCliSessionId: newId });
   return { forkMode, ...toSummary(forked) };
 }
@@ -6158,7 +7930,11 @@ async function handleHandoff(
   if (!isCliEngine(targetEngine)) {
     throw new Error(`targetEngine must be one of: ${ALL_CLI_ENGINES.join(", ")}.`);
   }
-  const source = requireActiveOrPromotedSession(cliSessionId, true);
+  const source = sessions.get(cliSessionId) ?? historyRecords.get(cliSessionId);
+  if (!source) {
+    throw new ExternalCliPreDispatchError(`Managed CLI session not found: ${cliSessionId}`);
+  }
+  const sourceBundle = await loadSessionHistoryBundle(lifecycleContext ?? callContext, cliSessionId);
   const prompt = asNonEmptyString(payload.prompt);
   const targetModel = asNonEmptyString(payload.targetModel) ?? enginePreferences[targetEngine]?.model;
   const reasoningEffort = isCliReasoningEffort(payload.reasoningEffort)
@@ -6172,7 +7948,7 @@ async function handleHandoff(
     sourceEngine: source.engine,
     sourceSessionId: source.cliSessionId,
     targetEngine,
-    turns: source.turns
+    turns: sourceBundle.turns
   });
 
   const now = new Date().toISOString();
@@ -6192,7 +7968,7 @@ async function handleHandoff(
     ...(caller?.agentId ?? source.ownerAgentId ? { ownerAgentId: caller?.agentId ?? source.ownerAgentId } : {}),
     ...(targetModel ? { model: targetModel } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
-    permissionMode: source.permissionMode,
+    permissionMode: source.permissionMode ?? mapApprovalPolicyToPermissionMode(source.approvalPolicy),
     interactionMode: "default",
     serviceTier: enginePreferences[targetEngine]?.serviceTier ?? "default",
     extraArgs: [],
@@ -6204,6 +7980,7 @@ async function handleHandoff(
     completedTurns: 0,
     events: [],
     turns: [],
+    coldHistory: createEmptyColdHistory(),
     blockIndex: new Map(),
     blockFullText: new Map(),
     blockFullTextBytes: 0,
@@ -6221,9 +7998,9 @@ async function handleHandoff(
     stdoutLineBuffer: "",
     stderrLineBuffer: "",
     writeChain: Promise.resolve(),
-    opChain: Promise.resolve(),
     waiters: new Set(),
     readerActive: false,
+    interactiveIdleGeneration: 0,
     deltaSeq: 0,
     pendingDeltas: [],
     recentDeltas: [],
@@ -6318,96 +8095,236 @@ async function handleUndoTurn(
 ): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(payload.cliSessionId);
   if (!cliSessionId) throw new Error("cliSessionId is required.");
-  const session = requireActiveOrPromotedSession(cliSessionId, true);
-  if (session.turns.length === 0) {
-    throw new Error("当前会话没有可撤回的轮次。");
-  }
-  const targetTurnIndex = asBoundedInt(
-    payload.turnIndex,
-    session.turns[session.turns.length - 1]!.turnIndex,
-    1,
-    session.turns[session.turns.length - 1]!.turnIndex
-  );
-  const revertFiles = payload.revertFiles === true;
-  const forceRevertFiles = payload.forceRevertFiles === true;
-  const targetTurn = session.turns.find((t) => t.turnIndex === targetTurnIndex);
-  if (!targetTurn) {
-    throw new Error(`未找到 Turn #${targetTurnIndex}。`);
-  }
 
-  if (revertFiles && !session.isWorktree && !forceRevertFiles) {
-    throw new Error(
-      "安全护栏：当前会话运行在主工作区（非独立 worktree）。如需同步回滚磁盘文件，请显式确认强制回滚（forceRevertFiles=true），或仅撤回对话上下文。"
-    );
-  }
-
-  let filesReverted = false;
-  if (revertFiles) {
-    if (!targetTurn.checkpoint?.beforeRef) {
-      throw new Error(`Turn #${targetTurnIndex} 未捕获到 Git 检查点，无法回滚磁盘文件。`);
+  return withSessionMutationGate(cliSessionId, async () => {
+    if (quarantinedCorruptSessions.has(cliSessionId)) {
+      throw makeCorruptManifestError(cliSessionId, "cannot undoTurn on a quarantined corrupt session");
     }
-    const resolvedCwd = path.resolve(session.executionWorkspace, session.cwdRelative);
-    const restored = await restoreHiddenGitCheckpoint(
-      callContext.process,
-      resolvedCwd,
-      targetTurn.checkpoint.beforeRef
-    );
-    if (!restored.ok) {
-      throw new Error(restored.error ?? "恢复 Git 检查点失败。");
+    const live = sessions.get(cliSessionId);
+    const hist = historyRecords.get(cliSessionId);
+    const meta = live ?? hist;
+    if (!meta) {
+      throw new ExternalCliPreDispatchError(`Managed CLI session not found: ${cliSessionId}`);
     }
-    filesReverted = true;
-  }
 
-  let providerReverted = false;
-  if (session.engine === "codex" && session.codexHost && session.externalSessionId && targetTurn.turnId) {
-    providerReverted = await session.codexHost.revertThread(
-      callContext,
-      session.externalSessionId,
-      targetTurn.turnId
+    const persistCtx = lifecycleContext ?? callContext;
+    const baseColdHistory = cloneColdHistory(
+      live ? live.coldHistory : hist!.coldHistory ?? createEmptyColdHistory(hist!.turns)
     );
-  }
+    const hotTurns = live ? live.turns : hist!.turns;
+    const maxTurnIndex = Math.max(
+      baseColdHistory.maxTurnIndex,
+      hotTurns[hotTurns.length - 1]?.turnIndex ?? 0
+    );
+    const totalTurns = Math.max(
+      baseColdHistory.totalTurnCount,
+      baseColdHistory.coldPages.reduce((sum, p) => sum + p.turnCount, 0) + hotTurns.length
+    );
+    if (totalTurns === 0 || maxTurnIndex <= 0) {
+      throw new Error("当前会话没有可撤回的轮次。");
+    }
 
-  const keptTurns = session.turns.filter((t) => t.turnIndex < targetTurnIndex);
-  const prevTurn = keptTurns[keptTurns.length - 1];
-  session.turns = keptTurns;
-  session.completedTurns = keptTurns.length;
-  session.blockIndex.clear();
-  session.lastAssistantText =
-    prevTurn?.blocks.filter((b) => b.kind === "assistant").map((b) => b.text).join("\n") ?? "";
+    const targetTurnIndex = asBoundedInt(payload.turnIndex, maxTurnIndex, 1, maxTurnIndex);
+    const revertFiles = payload.revertFiles === true;
+    const forceRevertFiles = payload.forceRevertFiles === true;
 
-  if (session.engine === "claude" && session.externalSessionId && prevTurn?.providerMessageId) {
-    await launchEngineProcess(session, callContext, {
-      resumeSessionId: session.externalSessionId,
-      resumeSessionAt: prevTurn.providerMessageId,
-      turnTrigger: "resume"
-    }).catch(() => undefined);
-    providerReverted = true;
-  }
+    // Partition cold pages: pages strictly before targetTurnIndex stay untouched on disk (O(1) undo),
+    // while any page overlapping targetTurnIndex (and hot turns) are loaded strictly so missing pages
+    // fail closed and all retained blocks preserve their full texts (F06).
+    const untouchedPages = baseColdHistory.coldPages.filter((p) => p.lastTurnIndex < targetTurnIndex);
+    const affectedPages = baseColdHistory.coldPages.filter((p) => p.lastTurnIndex >= targetTurnIndex);
 
-  recordEvent(
-    session,
-    "turn.undone",
-    `已撤回至 Turn #${Math.max(0, targetTurnIndex - 1)}${filesReverted ? "（并还原磁盘文件）" : ""}`,
-    { undoneFromTurnIndex: targetTurnIndex, filesReverted, providerReverted }
-  );
-  schedulePersist({ sessionId: session.cliSessionId });
-  const rollbackStrategy = providerReverted
-    ? filesReverted
-      ? "native_provider_and_git_checkpoint"
-      : "native_provider"
-    : filesReverted
-      ? "cotree_git_checkpoint"
-      : "context_only";
-  return {
-    undone: true,
-    undoneFromTurnIndex: targetTurnIndex,
-    remainingTurns: session.turns.length,
-    filesReverted,
-    providerReverted,
-    nativeRollbackSupported: ENGINE_CAPABILITIES[session.engine].nativeRollback,
-    rollbackStrategy,
-    summary: toSummary(session)
-  };
+    const affectedTurnsByIndex = new Map<number, CliTranscriptTurn>();
+    const retainedFullBlockTexts = new Map<string, string>();
+
+    for (const pageMeta of affectedPages) {
+      const loaded = await readColdTurnPageStrict(persistCtx, pageMeta.key, {
+        firstTurnIndex: pageMeta.firstTurnIndex,
+        lastTurnIndex: pageMeta.lastTurnIndex
+      });
+      for (const turn of loaded.turns) {
+        affectedTurnsByIndex.set(turn.turnIndex, turn);
+      }
+      for (const [blockId, text] of Object.entries(loaded.fullBlockTexts)) {
+        retainedFullBlockTexts.set(blockId, text);
+      }
+    }
+    for (const turn of hotTurns) {
+      affectedTurnsByIndex.set(turn.turnIndex, cloneTurnsDeep([turn])[0]!);
+    }
+
+    const targetTurn = affectedTurnsByIndex.get(targetTurnIndex);
+    if (!targetTurn) {
+      throw new Error(`未找到 Turn #${targetTurnIndex}。`);
+    }
+
+    if (revertFiles && !meta.isWorktree && !forceRevertFiles) {
+      throw new Error(
+        "安全护栏：当前会话运行在主工作区（非独立 worktree）。如需同步回滚磁盘文件，请显式确认强制回滚（forceRevertFiles=true），或仅撤回对话上下文。"
+      );
+    }
+
+    const keptAffectedTurns = [...affectedTurnsByIndex.values()]
+      .filter((t) => t.turnIndex < targetTurnIndex)
+      .sort((a, b) => a.turnIndex - b.turnIndex);
+
+    // Preserve all fullBlockTexts belonging to keptAffectedTurns (from live RAM or existing `bpage:`s — F06).
+    if (live) {
+      for (const [blockId, text] of live.blockFullText.entries()) {
+        retainedFullBlockTexts.set(blockId, text);
+      }
+    }
+    await hydrateExistingBlockPagesForTurns(persistCtx, keptAffectedTurns, baseColdHistory, retainedFullBlockTexts);
+
+    // Filter coldBlockIndex to untouched cold pages + kept affected turns.
+    const untouchedPageKeySet = new Set(untouchedPages.map((p) => p.key));
+    const keptAffectedBlockIds = new Set<string>();
+    for (const turn of keptAffectedTurns) {
+      for (const block of turn.blocks) keptAffectedBlockIds.add(block.id);
+    }
+    const nextBaseColdHistory: CliSessionColdHistoryMeta = {
+      totalTurnCount:
+        untouchedPages.reduce((sum, p) => sum + p.turnCount, 0) + keptAffectedTurns.length,
+      maxTurnIndex: Math.max(
+        untouchedPages.reduce((m, p) => Math.max(m, p.lastTurnIndex), 0),
+        keptAffectedTurns[keptAffectedTurns.length - 1]?.turnIndex ?? 0
+      ),
+      nextPageIndex: baseColdHistory.nextPageIndex,
+      coldPages: untouchedPages.map((p) => ({ ...p, blockIds: [...p.blockIds] })),
+      coldBlockIndex: Object.fromEntries(
+        Object.entries(baseColdHistory.coldBlockIndex)
+          .filter(([blockId, ref]) => untouchedPageKeySet.has(ref.pageKey) || keptAffectedBlockIds.has(blockId))
+          .map(([blockId, ref]) => [blockId, { ...ref }])
+      ),
+      ...(baseColdHistory.truncation
+        ? {
+            truncation: {
+              ...baseColdHistory.truncation,
+              droppedTurnRanges: baseColdHistory.truncation.droppedTurnRanges.map((r) => ({ ...r }))
+            }
+          }
+        : {})
+    };
+
+    // Determine previous turn for lastAssistantText / Claude resume (may live in last untouched cold page).
+    let prevTurn = keptAffectedTurns[keptAffectedTurns.length - 1];
+    if (!prevTurn && untouchedPages.length > 0) {
+      const lastUntouched = untouchedPages[untouchedPages.length - 1]!;
+      const loadedLast = await readColdTurnPageStrict(persistCtx, lastUntouched.key, {
+        firstTurnIndex: lastUntouched.firstTurnIndex,
+        lastTurnIndex: lastUntouched.lastTurnIndex
+      });
+      prevTurn = loadedLast.turns[loadedLast.turns.length - 1];
+    }
+
+    const nextLastAssistantText =
+      prevTurn?.blocks
+        .filter((b) => b.kind === "assistant")
+        .map((b) => b.text)
+        .join("\n") ?? "";
+
+    const now = new Date().toISOString();
+    const baseRecord: CliPersistedSessionRecord = live ? toPersisted(live) : { ...hist! };
+    const candidateRecord: CliPersistedSessionRecord = {
+      ...baseRecord,
+      updatedAt: now,
+      lastAssistantText: truncateText(nextLastAssistantText, 4_000),
+      turns: keptAffectedTurns,
+      coldHistory: nextBaseColdHistory
+    };
+
+    // Perform git checkpoint revert if requested BEFORE durable commit? Wait: if git restore fails,
+    // fail early before mutating checkpoint; if commit fails after git revert, reject truthfully.
+    let filesReverted = false;
+    if (revertFiles) {
+      if (!targetTurn.checkpoint?.beforeRef) {
+        throw new Error(`Turn #${targetTurnIndex} 未捕获到 Git 检查点，无法回滚磁盘文件。`);
+      }
+      const resolvedCwd = path.resolve(meta.executionWorkspace, meta.cwdRelative);
+      const restored = await restoreHiddenGitCheckpoint(
+        callContext.process,
+        resolvedCwd,
+        targetTurn.checkpoint.beforeRef
+      );
+      if (!restored.ok) {
+        throw new Error(restored.error ?? "恢复 Git 检查点失败。");
+      }
+      filesReverted = true;
+    }
+
+    // Sync-Before-Ack (F05 / N48 / N53): commit atomically to SQLite BEFORE updating live/history memory
+    // or returning `{ undone: true }`. On EIO / conflict / quota, memory remains completely untouched!
+    const committed = await commitSessionAtomically(
+      persistCtx,
+      cliSessionId,
+      candidateRecord,
+      retainedFullBlockTexts
+    );
+
+    let providerReverted = false;
+    if (live && live.engine === "codex" && live.codexHost && live.externalSessionId && targetTurn.turnId) {
+      providerReverted = await live.codexHost.revertThread(
+        callContext,
+        live.externalSessionId,
+        targetTurn.turnId
+      );
+    }
+
+    const remainingTurns = committed.nextColdHistory.totalTurnCount;
+    if (live) {
+      live.updatedAt = now;
+      live.completedTurns = remainingTurns;
+      live.lastAssistantText = nextLastAssistantText;
+      syncLiveSessionAfterCommit(live, committed, "replace");
+      // Re-populate in-memory blockFullText for hot retained blocks that aren't cold-indexed.
+      for (const turn of live.turns) {
+        for (const block of turn.blocks) {
+          const full = retainedFullBlockTexts.get(block.id);
+          if (full !== undefined && full.length > block.text.length && !live.coldHistory.coldBlockIndex[block.id]) {
+            setBlockFullText(live, block.id, full);
+          }
+        }
+      }
+
+      if (live.engine === "claude" && live.claudeSession && live.externalSessionId && prevTurn?.providerMessageId) {
+        await launchEngineProcess(live, callContext, {
+          resumeSessionId: live.externalSessionId,
+          resumeSessionAt: prevTurn.providerMessageId,
+          turnTrigger: "resume"
+        }).catch(() => undefined);
+        providerReverted = true;
+      }
+
+      recordEvent(
+        live,
+        "turn.undone",
+        `已撤回至 Turn #${Math.max(0, targetTurnIndex - 1)}${filesReverted ? "（并还原磁盘文件）" : ""}`,
+        { undoneFromTurnIndex: targetTurnIndex, filesReverted, providerReverted }
+      );
+      pushDelta(live, { kind: "session.status", summary: toRailSummary(live) }, true);
+    } else {
+      historyRecords.set(cliSessionId, committed.persistedRecord);
+    }
+
+    const rollbackStrategy = providerReverted
+      ? filesReverted
+        ? "native_provider_and_git_checkpoint"
+        : "native_provider"
+      : filesReverted
+        ? "cotree_git_checkpoint"
+        : "context_only";
+
+    return {
+      undone: true,
+      undoneFromTurnIndex: targetTurnIndex,
+      remainingTurns,
+      filesReverted,
+      providerReverted,
+      nativeRollbackSupported: ENGINE_CAPABILITIES[meta.engine].nativeRollback,
+      rollbackStrategy,
+      summary: live ? toSummary(live) : historyToSummary(committed.persistedRecord)
+    };
+  });
 }
 
 async function handleListNativeSessions(
@@ -6422,7 +8339,7 @@ async function handleListNativeSessions(
     let host = codexPool.findWarmHost(callContext.workspace) ?? codexPool.findWarmHost();
     let ephemeral = false;
     if (!host) {
-      host = codexPool.getOrCreate(callContext.workspace, ".", []);
+      host = await codexPool.acquireHost(callContext.workspace, ".", [], callContext.process);
       ephemeral = true;
     }
     try {
@@ -6536,102 +8453,138 @@ async function handleDeleteSession(
   const cliSessionId = asNonEmptyString(payload.cliSessionId);
   if (!cliSessionId) throw new Error("cliSessionId is required.");
 
-  const live = sessions.get(cliSessionId);
-  const historical = historyRecords.get(cliSessionId);
-  if (!live && !historical) {
-    const fallbackFocus = focusedCliSessionId ?? listAllSessionSummaries()[0]?.cliSessionId ?? null;
-    return {
-      deleted: false,
-      alreadyDeleted: true,
+  return withSessionMutationGate(cliSessionId, async () => {
+    const live = sessions.get(cliSessionId);
+    const historical = historyRecords.get(cliSessionId);
+    if (!live && !historical) {
+      const fallbackFocus = focusedCliSessionId ?? listAllSessionSummaries()[0]?.cliSessionId ?? null;
+      return {
+        deleted: false,
+        alreadyDeleted: true,
+        cliSessionId,
+        focusedCliSessionId: fallbackFocus
+      };
+    }
+
+    if (live) {
+      clearInteractiveIdleTimer(live);
+      const needsKill =
+        !live.executionSettled &&
+        !isTerminalCliStatus(live.status) &&
+        Boolean(live.codexHost || live.claudeSession || live.acpSession || live.processId);
+      if (needsKill) {
+        const stopRes = await stopExistingAdapter(live, callContext.process);
+        if (!stopRes.executionSettled) {
+          throw new Error(
+            `Cannot delete session ${cliSessionId}: underlying process stop did not confirm execution settlement (${stopRes.error ?? "unconfirmed"}).`
+          );
+        }
+        live.status = "stopped";
+        live.endedAt = live.endedAt ?? new Date().toISOString();
+      }
+    }
+
+    // Sync-Before-Ack (N45): atomically delete cold pages + session manifest + index entry in SQLite
+    // BEFORE removing in-memory state or acknowledging `{ deleted: true }`.
+    const persistCtx = lifecycleContext ?? callContext;
+    await deleteSessionAtomically(persistCtx, cliSessionId);
+
+    deletedSessionIds.add(cliSessionId);
+    quarantinedCorruptSessions.delete(cliSessionId);
+    purgeSubscriptionsForSession(cliSessionId);
+    dirtySessionIds.delete(cliSessionId);
+
+    if (live) {
+      clearInteractiveIdleTimer(live);
+      if (live.emitTimer) {
+        clearTimeout(live.emitTimer);
+        live.emitTimer = undefined;
+      }
+      live.waiters.clear();
+      clearSessionFullText(live);
+      sessions.delete(cliSessionId);
+    }
+    historyRecords.delete(cliSessionId);
+
+    const remaining = listAllSessionSummaries();
+    const focusChanged = focusedCliSessionId === cliSessionId;
+    if (focusChanged) {
+      focusedCliSessionId = remaining[0]?.cliSessionId;
+    }
+    const nextFocus = focusedCliSessionId ?? remaining[0]?.cliSessionId ?? null;
+
+    const eventCtx = lifecycleContext ?? callContext;
+    await safeEmitEvent(eventCtx, "session.deleted", {
       cliSessionId,
-      focusedCliSessionId: fallbackFocus
+      focusedCliSessionId: nextFocus
+    });
+    if (focusChanged) {
+      await safeEmitEvent(eventCtx, "focus.changed", { focusedCliSessionId: nextFocus });
+    }
+
+    return {
+      deleted: true,
+      cliSessionId,
+      focusedCliSessionId: nextFocus,
+      remainingCount: remaining.length
     };
-  }
-
-  // Mark deleted upfront to prevent late background reader / stop callbacks from
-  // re-emitting rail.updated or re-persisting this session.
-  deletedSessionIds.add(cliSessionId);
-  purgeSubscriptionsForSession(cliSessionId);
-
-  if (live) {
-    if (live.emitTimer) {
-      clearTimeout(live.emitTimer);
-      live.emitTimer = undefined;
-    }
-    const needsKill =
-      !live.executionSettled &&
-      !isTerminalCliStatus(live.status) &&
-      Boolean(live.codexHost || live.claudeSession || live.acpSession || live.processId);
-    if (needsKill) {
-      await handleStop({ cliSessionId, mode: "kill" }, callContext).catch(() => undefined);
-    }
-    if (live.emitTimer) {
-      clearTimeout(live.emitTimer);
-      live.emitTimer = undefined;
-    }
-    live.waiters.clear();
-    clearSessionFullText(live);
-    sessions.delete(cliSessionId);
-  }
-
-  historyRecords.delete(cliSessionId);
-  dirtySessionIds.delete(cliSessionId);
-
-  const persistCtx = lifecycleContext ?? callContext;
-  const sessionKey = `${CHECKPOINT_SESSION_PREFIX}${cliSessionId}`;
-  try {
-    await persistCtx.checkpoints?.delete?.(sessionKey);
-  } catch {
-    // Best-effort checkpoint key deletion; index flush below removes it from boot hydration.
-  }
-  checkpointRevisions.delete(sessionKey);
-  dirtyIndex = true;
-  await flushDirtyPersistence(persistCtx, false).catch(() => undefined);
-
-  const remaining = listAllSessionSummaries();
-  const focusChanged = focusedCliSessionId === cliSessionId;
-  if (focusChanged) {
-    focusedCliSessionId = remaining[0]?.cliSessionId;
-  }
-  const nextFocus = focusedCliSessionId ?? remaining[0]?.cliSessionId ?? null;
-
-  const eventCtx = lifecycleContext ?? callContext;
-  await safeEmitEvent(eventCtx, "session.deleted", {
-    cliSessionId,
-    focusedCliSessionId: nextFocus
   });
-  if (focusChanged) {
-    await safeEmitEvent(eventCtx, "focus.changed", { focusedCliSessionId: nextFocus });
-  }
-
-  return {
-    deleted: true,
-    cliSessionId,
-    focusedCliSessionId: nextFocus,
-    remainingCount: remaining.length
-  };
 }
 
 // ============================================================================
 // Transcript / Read Payloads with Windowing, Pagination & Delta Catch-up
 // ============================================================================
 
-function buildTranscriptPayload(
+async function buildTranscriptPayload(
+  ctx: PluginServiceContext | undefined,
   cliSessionId: string,
   options: { includeRawTail?: boolean; limitTurns?: number } = {}
-): CliSessionTranscript {
+): Promise<CliSessionTranscript> {
   const limitTurns = options.limitTurns ?? DEFAULT_TRANSCRIPT_TURN_WINDOW;
   const live = sessions.get(cliSessionId);
+  const historical = live ? undefined : historyRecords.get(cliSessionId);
+  if (!live && !historical) {
+    throw new Error(`Managed CLI session not found: ${cliSessionId}`);
+  }
+
+  const hotTurns = live ? live.turns : historical!.turns;
+  const coldHistory = live ? live.coldHistory : historical!.coldHistory ?? createEmptyColdHistory(hotTurns);
+
+  let selectedTurns: CliTranscriptTurn[];
+  let hasOlderTurns = false;
+
+  if (hotTurns.length >= limitTurns) {
+    const startIdx = hotTurns.length - limitTurns;
+    selectedTurns = hotTurns.slice(startIdx);
+    hasOlderTurns = startIdx > 0 || coldHistory.coldPages.length > 0;
+  } else {
+    const neededFromCold = limitTurns - hotTurns.length;
+    const loadedColdTurns: CliTranscriptTurn[] = [];
+    let pagesConsumed = 0;
+    for (let i = coldHistory.coldPages.length - 1; i >= 0 && loadedColdTurns.length < neededFromCold; i -= 1) {
+      const pageMeta = coldHistory.coldPages[i]!;
+      const loaded = await readColdTurnPageStrict(ctx, pageMeta.key, {
+        firstTurnIndex: pageMeta.firstTurnIndex,
+        lastTurnIndex: pageMeta.lastTurnIndex
+      });
+      loadedColdTurns.unshift(...loaded.turns);
+      pagesConsumed += 1;
+    }
+    const merged = [...loadedColdTurns, ...hotTurns];
+    const startIdx = Math.max(0, merged.length - limitTurns);
+    selectedTurns = merged.slice(startIdx);
+    hasOlderTurns = startIdx > 0 || pagesConsumed < coldHistory.coldPages.length;
+  }
+
+  const wireSlice = selectedTurns.map((t) => projectTurnForWire(live, t));
   if (live) {
-    const total = live.turns.length;
-    const startIdx = Math.max(0, total - limitTurns);
-    const slice = live.turns.slice(startIdx).map((t) => projectTurnForWire(live, t));
     return {
       summary: toSummary(live),
       latestDeltaSeq: live.deltaSeq,
-      turns: slice,
-      hasOlderTurns: startIdx > 0,
-      ...(slice[0] ? { oldestTurnIndex: slice[0].turnIndex } : {}),
+      turns: wireSlice,
+      hasOlderTurns,
+      ...(wireSlice[0] ? { oldestTurnIndex: wireSlice[0].turnIndex } : {}),
+      ...(coldHistory.truncation ? { historyTruncation: coldHistory.truncation } : {}),
       queue: [...live.queue],
       events: live.events.slice(-150),
       ...(options.includeRawTail
@@ -6639,22 +8592,16 @@ function buildTranscriptPayload(
         : {})
     };
   }
-  const historical = historyRecords.get(cliSessionId);
-  if (historical) {
-    const total = historical.turns.length;
-    const startIdx = Math.max(0, total - limitTurns);
-    const slice = historical.turns.slice(startIdx).map((t) => projectTurnForWire(undefined, t));
-    return {
-      summary: historyToSummary(historical),
-      latestDeltaSeq: 0,
-      turns: slice,
-      hasOlderTurns: startIdx > 0,
-      ...(slice[0] ? { oldestTurnIndex: slice[0].turnIndex } : {}),
-      queue: [],
-      events: []
-    };
-  }
-  throw new Error(`Managed CLI session not found: ${cliSessionId}`);
+  return {
+    summary: historyToSummary(historical!),
+    latestDeltaSeq: 0,
+    turns: wireSlice,
+    hasOlderTurns,
+    ...(wireSlice[0] ? { oldestTurnIndex: wireSlice[0].turnIndex } : {}),
+    ...(coldHistory.truncation ? { historyTruncation: coldHistory.truncation } : {}),
+    queue: [],
+    events: []
+  };
 }
 
 function listCallerSubscriptionsForCliSession(
@@ -6679,7 +8626,11 @@ function listCallerSubscriptionsForCliSession(
   return matches;
 }
 
-function handleRead(input: Record<string, unknown>, caller?: CallerMetadata): Record<string, unknown> {
+async function handleRead(
+  input: Record<string, unknown>,
+  caller?: CallerMetadata,
+  callContext?: PluginServiceContext
+): Promise<Record<string, unknown>> {
   const cliSessionId = asNonEmptyString(input.cliSessionId);
   if (!cliSessionId) {
     return {
@@ -6694,13 +8645,16 @@ function handleRead(input: Record<string, unknown>, caller?: CallerMetadata): Re
   if (!live) {
     const historical = historyRecords.get(cliSessionId);
     if (!historical) throw new Error(`Managed CLI session not found: ${cliSessionId}`);
+    const turns = includeTranscript
+      ? (await loadSessionHistoryBundle(lifecycleContext ?? callContext, cliSessionId)).turns
+      : undefined;
     return {
       ...historyToSummary(historical),
       afterSeq: 0,
       nextSeq: 0,
       hasMore: false,
       events: [],
-      ...(includeTranscript ? { turns: historical.turns } : {})
+      ...(includeTranscript ? { turns: turns ?? historical.turns } : {})
     };
   }
 
@@ -6709,6 +8663,9 @@ function handleRead(input: Record<string, unknown>, caller?: CallerMetadata): Re
   const events = live.events.filter((item) => item.seq > afterSeq).slice(0, limit);
   const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : afterSeq;
   const activeSubscriptions = listCallerSubscriptionsForCliSession(cliSessionId, caller);
+  const turns = includeTranscript
+    ? (await loadSessionHistoryBundle(lifecycleContext ?? callContext, cliSessionId)).turns
+    : undefined;
   return {
     ...toSummary(live),
     afterSeq,
@@ -6716,7 +8673,7 @@ function handleRead(input: Record<string, unknown>, caller?: CallerMetadata): Re
     hasMore: live.events.some((item) => item.seq > nextSeq),
     events,
     ...(activeSubscriptions.length > 0 ? { activeSubscriptions } : {}),
-    ...(includeTranscript ? { turns: live.turns } : {}),
+    ...(includeTranscript ? { turns: turns ?? live.turns } : {}),
     ...(includeRawTail
       ? { rawTail: { stdout: live.rawStdoutTail, stderr: live.rawStderrTail } }
       : {})
@@ -6733,13 +8690,46 @@ function normalizeLoadedSessionRecord(
 ): CliPersistedSessionRecord | undefined {
   const id = asNonEmptyString(entry.cliSessionId);
   if (!id || !isCliEngine(entry.engine)) return undefined;
+  const sanitizedTurns = Array.isArray(entry.turns) ? sanitizePersistedTurns(entry.turns as CliTranscriptTurn[]) : [];
+  const coldHistory = normalizeColdHistory(entry.coldHistory, sanitizedTurns);
+  const rawPendingInterventions: CliPendingIntervention[] = Array.isArray(entry.pendingInterventions)
+    ? entry.pendingInterventions
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+        .map((item) => ({
+          id: asNonEmptyString(item.id) ?? `int_${randomUUID().slice(0, 8)}`,
+          requestId:
+            typeof item.requestId === "string" || typeof item.requestId === "number" ? item.requestId : "recovered",
+          kind: (asNonEmptyString(item.kind) as CliPendingIntervention["kind"]) ?? "control_request",
+          method: asNonEmptyString(item.method) ?? "recovered",
+          title: asNonEmptyString(item.title) ?? "Pending intervention",
+          details: asObject(item.details),
+          createdAt: asNonEmptyString(item.createdAt) ?? new Date().toISOString()
+        }))
+    : [];
+  const rawStatus = isCliSessionStatus(entry.status) ? entry.status : undefined;
+  const explicitUnsettled = entry.executionSettled === false;
+  const recoverableIntervention = rawStatus === "needs_intervention" && rawPendingInterventions.length > 0;
+  let status: CliSessionStatus;
+  let executionSettled: boolean;
+  if (recoverableIntervention) {
+    status = "needs_intervention";
+    executionSettled = false;
+  } else if (explicitUnsettled && rawStatus && !isTerminalCliStatus(rawStatus)) {
+    status = rawStatus;
+    executionSettled = false;
+  } else if (rawStatus && isTerminalCliStatus(rawStatus)) {
+    status = rawStatus;
+    executionSettled = true;
+  } else {
+    status = "exited";
+    executionSettled = true;
+  }
+
   return {
     cliSessionId: id,
     engine: entry.engine,
     mode: entry.mode === "oneshot" ? "oneshot" : "interactive",
-    status: isTerminalCliStatus(entry.status as CliSessionStatus)
-      ? (entry.status as CliSessionStatus)
-      : "exited",
+    status,
     ...(asNonEmptyString(entry.label) ? { label: asNonEmptyString(entry.label) } : {}),
     executionWorkspace: asNonEmptyString(entry.executionWorkspace) ?? fallbackWorkspace,
     cwdRelative: asNonEmptyString(entry.cwdRelative) ?? ".",
@@ -6765,6 +8755,10 @@ function normalizeLoadedSessionRecord(
     ...(asNonEmptyString(entry.endedAt) ? { endedAt: asNonEmptyString(entry.endedAt) } : {}),
     ...(typeof entry.exitCode === "number" ? { exitCode: entry.exitCode } : {}),
     ...(asNonEmptyString(entry.signal) ? { signal: asNonEmptyString(entry.signal) } : {}),
+    executionSettled,
+    ...(!executionSettled && asNonEmptyString(entry.processId) ? { processId: asNonEmptyString(entry.processId) } : {}),
+    ...(!executionSettled && asNonEmptyString(entry.activeTurnId) ? { activeTurnId: asNonEmptyString(entry.activeTurnId) } : {}),
+    ...(rawPendingInterventions.length > 0 && !executionSettled ? { pendingInterventions: rawPendingInterventions } : {}),
     lastAssistantText: typeof entry.lastAssistantText === "string" ? entry.lastAssistantText : "",
     lastActivitySummary: typeof entry.lastActivitySummary === "string" ? entry.lastActivitySummary : "历史托管会话",
     ...(asNonEmptyString(entry.lastError) ? { lastError: stripAnsi(asNonEmptyString(entry.lastError)!) } : {}),
@@ -6779,7 +8773,9 @@ function normalizeLoadedSessionRecord(
       ? { forkedFromSessionId: asNonEmptyString(entry.forkedFromSessionId) }
       : {}),
     ...(isCliEngine(entry.handoffFromEngine) ? { handoffFromEngine: entry.handoffFromEngine } : {}),
-    turns: Array.isArray(entry.turns) ? sanitizePersistedTurns(entry.turns as CliTranscriptTurn[]) : []
+    turns: sanitizedTurns,
+    turnsColdOnDisk: entry.turnsColdOnDisk === true || (sanitizedTurns.length === 0 && coldHistory.coldPages.length > 0),
+    coldHistory
   };
 }
 
@@ -6807,6 +8803,22 @@ function loadPreferencesFromRecord(rawPrefs: Record<string, unknown>): Partial<R
   return out;
 }
 
+function withPrefsMutationGate<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = prefsMutationChain.catch(() => undefined);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  prefsMutationChain = prev.then(() => gate);
+  return prev.then(async () => {
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  });
+}
+
 // ============================================================================
 // Service Definition
 // ============================================================================
@@ -6814,6 +8826,8 @@ function loadPreferencesFromRecord(rawPrefs: Record<string, unknown>): Partial<R
 export default defineService({
   async start(context) {
     lifecycleContext = context;
+    quarantinedCorruptSessions.clear();
+    deletedSessionIds.clear();
     await refreshRuntimeSettings(context);
     try {
       const cp = context.checkpoints;
@@ -6822,18 +8836,48 @@ export default defineService({
         if (indexCp) {
           checkpointRevisions.set(CHECKPOINT_INDEX_KEY, indexCp.revision);
           const idxObj = asObject(indexCp.value);
-          const ids = Array.isArray(idxObj.sessionIds)
-            ? idxObj.sessionIds
-                .filter((s): s is string => typeof s === "string")
-                .slice(0, runtimeSettings.historyLimits.maxSessions)
+          const activeIds = Array.isArray(idxObj.activeSessionIds)
+            ? idxObj.activeSessionIds.filter((s): s is string => typeof s === "string" && s.length > 0)
             : [];
-          const loaded = await Promise.all(ids.map((id) => cp.get(`${CHECKPOINT_SESSION_PREFIX}${id}`)));
+          const regularIds = Array.isArray(idxObj.sessionIds)
+            ? idxObj.sessionIds.filter((s): s is string => typeof s === "string" && s.length > 0)
+            : [];
+          // F29: Always preserve ALL active/unsettled session IDs regardless of maxSessions cap.
+          const loadIds: string[] = [];
+          const seenLoad = new Set<string>();
+          for (const id of activeIds) {
+            if (!seenLoad.has(id)) {
+              seenLoad.add(id);
+              loadIds.push(id);
+            }
+          }
+          let nonActiveLoaded = 0;
+          for (const id of regularIds) {
+            if (seenLoad.has(id)) continue;
+            if (nonActiveLoaded >= runtimeSettings.historyLimits.maxSessions) break;
+            seenLoad.add(id);
+            loadIds.push(id);
+            nonActiveLoaded += 1;
+          }
+
+          const loaded = await Promise.all(loadIds.map((id) => cp.get(`${CHECKPOINT_SESSION_PREFIX}${id}`)));
           loaded.forEach((item, i) => {
             if (!item) return;
-            const id = ids[i]!;
-            checkpointRevisions.set(`${CHECKPOINT_SESSION_PREFIX}${id}`, item.revision);
+            const id = loadIds[i]!;
+            const sessionKey = `${CHECKPOINT_SESSION_PREFIX}${id}`;
+            checkpointRevisions.set(sessionKey, item.revision);
+            const strict = extractStrictColdPageRefsFromRawManifest(item.value, sessionKey);
+            if (!strict.ok) {
+              quarantinedCorruptSessions.add(id);
+              return;
+            }
             const normalized = normalizeLoadedSessionRecord(asObject(item.value), context.workspace);
-            if (normalized) historyRecords.set(normalized.cliSessionId, normalized);
+            if (normalized) {
+              historyRecords.set(normalized.cliSessionId, normalized);
+              if (isUnsettledRecoverablePersistedRecord(normalized)) {
+                promoteHistorySession(normalized);
+              }
+            }
           });
         } else {
           // Transparent one-time migration from legacy v0.3 single-key checkpoint.
@@ -6878,6 +8922,8 @@ export default defineService({
             }
           }
         }
+
+        await reconcileLegacyOrphanPagesOnStartup(context);
       }
     } catch {
       // Starting with empty history on first run is expected.
@@ -6929,7 +8975,7 @@ export default defineService({
             output = await handleStop(toolInput, context);
             break;
           case "read":
-            output = handleRead(toolInput, caller);
+            output = await handleRead(toolInput, caller, context);
             break;
           case "handoff":
             output = await handleHandoff(toolInput, context, caller);
@@ -6989,7 +9035,8 @@ export default defineService({
         return toStrictJsonValue({ engines, enginePreferences });
       }
       case "view.setPreference": {
-        if (!isCliEngine(payload.engine)) {
+        const targetEngine = payload.engine;
+        if (!isCliEngine(targetEngine)) {
           throw new Error(`engine must be one of: ${ALL_CLI_ENGINES.join(", ")}.`);
         }
         const model = asNonEmptyString(payload.model);
@@ -7000,21 +9047,17 @@ export default defineService({
           payload.followUpMode === "steer" || payload.followUpMode === "queue"
             ? payload.followUpMode
             : undefined;
-        const command = payload.engine === "acp" ? asNonEmptyString(payload.command) : undefined;
+        const command = targetEngine === "acp" ? asNonEmptyString(payload.command) : undefined;
         if (command) {
           await refreshRuntimeSettings(context);
           resolveAcpCommandExecutable(command, {
             customCliAllowlist: runtimeSettings.customCliAllowlist
           });
         }
-        if (!model && !reasoningEffort && !permissionMode && !serviceTier && !followUpMode && !command) {
-          const next = { ...enginePreferences };
-          delete next[payload.engine];
-          enginePreferences = next;
-        } else {
-          enginePreferences = {
-            ...enginePreferences,
-            [payload.engine]: {
+
+        const hasValues = Boolean(model || reasoningEffort || permissionMode || serviceTier || followUpMode || command);
+        const nextEntry: CliEnginePreference | undefined = hasValues
+          ? {
               ...(model ? { model } : {}),
               ...(reasoningEffort ? { reasoningEffort } : {}),
               ...(permissionMode ? { permissionMode } : {}),
@@ -7022,16 +9065,55 @@ export default defineService({
               ...(followUpMode ? { followUpMode } : {}),
               ...(command ? { command } : {})
             }
-          };
-        }
-        schedulePersist({ prefs: true });
-        await safeEmitEvent(context, "preferences.updated", { enginePreferences });
-        return toStrictJsonValue({ enginePreferences });
+          : undefined;
+
+        const updatedPrefs = await withPrefsMutationGate(async () => {
+          const persistCtx = lifecycleContext ?? context;
+          const cp = persistCtx.checkpoints;
+          if (!cp) {
+            const next = { ...enginePreferences };
+            if (nextEntry) next[targetEngine] = nextEntry;
+            else delete next[targetEngine];
+            enginePreferences = next;
+            return next;
+          }
+
+          // Sync-Before-Ack (N35 / N44): read latest disk prefs, patch ONLY targetEngine,
+          // commit via CAS (retrying on conflict), and reject without mutating RAM on EIO/quota.
+          for (let attempt = 0; attempt < 4; attempt += 1) {
+            const diskCp = await cp.get(CHECKPOINT_PREFS_KEY);
+            const base = diskCp
+              ? loadPreferencesFromRecord(asObject(asObject(diskCp.value).enginePreferences))
+              : { ...enginePreferences };
+            if (nextEntry) base[targetEngine] = nextEntry;
+            else delete base[targetEngine];
+            const expectedRev = diskCp ? diskCp.revision : 0;
+            try {
+              const nextRev = await cp.set(
+                toStrictJsonValue({ enginePreferences: base }),
+                expectedRev,
+                CHECKPOINT_PREFS_KEY
+              );
+              checkpointRevisions.set(CHECKPOINT_PREFS_KEY, nextRev);
+              enginePreferences = base;
+              return base;
+            } catch (err) {
+              if (isControlStateConflictError(err) && attempt < 3) {
+                continue;
+              }
+              throw err;
+            }
+          }
+          throw makeConflictError("Exhausted retries updating engine preferences.");
+        });
+
+        await safeEmitEvent(context, "preferences.updated", { enginePreferences: updatedPrefs });
+        return toStrictJsonValue({ enginePreferences: updatedPrefs });
       }
       case "view.list":
-        return toStrictJsonValue(handleRead({}));
+        return toStrictJsonValue(await handleRead({}, undefined, context));
       case "view.read":
-        return toStrictJsonValue(handleRead(payload));
+        return toStrictJsonValue(await handleRead(payload, undefined, context));
       case "view.focus": {
         const targetId = asNonEmptyString(payload.cliSessionId);
         if (targetId && (sessions.has(targetId) || historyRecords.has(targetId))) {
@@ -7109,7 +9191,7 @@ export default defineService({
         const limitTurns = asBoundedInt(payload.limitTurns, DEFAULT_TRANSCRIPT_TURN_WINDOW, 1, 200);
         const transcript =
           requestedId && (sessions.has(requestedId) || historyRecords.has(requestedId))
-            ? buildTranscriptPayload(requestedId, { includeRawTail, limitTurns })
+            ? await buildTranscriptPayload(lifecycleContext ?? context, requestedId, { includeRawTail, limitTurns })
             : null;
         return toStrictJsonValue({
           controlWorkspace: lifecycleContext?.workspace ?? context.workspace,
@@ -7128,15 +9210,48 @@ export default defineService({
         const beforeTurnIndex = asBoundedInt(payload.beforeTurnIndex, Number.MAX_SAFE_INTEGER, 1, Number.MAX_SAFE_INTEGER);
         const limit = asBoundedInt(payload.limit, DEFAULT_TRANSCRIPT_TURN_WINDOW, 1, 100);
         const live = sessions.get(cliSessionId);
-        const allTurns = live?.turns ?? historyRecords.get(cliSessionId)?.turns;
-        if (!allTurns) throw new Error(`Managed CLI session not found: ${cliSessionId}`);
-        const older = allTurns.filter((t) => t.turnIndex < beforeTurnIndex);
-        const slice = older.slice(-limit).map((t) => projectTurnForWire(live, t));
+        const hist = live ? undefined : historyRecords.get(cliSessionId);
+        if (!live && !hist) throw new Error(`Managed CLI session not found: ${cliSessionId}`);
+        const hotTurns = live ? live.turns : hist!.turns;
+        const coldHistory = live ? live.coldHistory : hist!.coldHistory ?? createEmptyColdHistory(hotTurns);
+
+        const olderHot = hotTurns.filter((t) => t.turnIndex < beforeTurnIndex);
+        let selected: CliTranscriptTurn[];
+        let hasOlderTurns = false;
+
+        if (olderHot.length >= limit) {
+          const startIdx = olderHot.length - limit;
+          selected = olderHot.slice(startIdx);
+          hasOlderTurns =
+            startIdx > 0 || coldHistory.coldPages.some((p) => p.firstTurnIndex < beforeTurnIndex);
+        } else {
+          const neededFromCold = limit - olderHot.length;
+          const matchingPages = coldHistory.coldPages.filter((p) => p.firstTurnIndex < beforeTurnIndex);
+          const loadedCold: CliTranscriptTurn[] = [];
+          let pagesRead = 0;
+          for (let i = matchingPages.length - 1; i >= 0 && loadedCold.length < neededFromCold; i -= 1) {
+            const pageMeta = matchingPages[i]!;
+            const loaded = await readColdTurnPageStrict(lifecycleContext ?? context, pageMeta.key, {
+              firstTurnIndex: pageMeta.firstTurnIndex,
+              lastTurnIndex: pageMeta.lastTurnIndex
+            });
+            const filtered = loaded.turns.filter((t) => t.turnIndex < beforeTurnIndex);
+            loadedCold.unshift(...filtered);
+            pagesRead += 1;
+          }
+          const combined = [...loadedCold, ...olderHot];
+          const startIdx = Math.max(0, combined.length - limit);
+          selected = combined.slice(startIdx);
+          hasOlderTurns = startIdx > 0 || pagesRead < matchingPages.length;
+        }
+
+        const wireSlice = selected.map((t) => projectTurnForWire(live, t));
         return toStrictJsonValue({
           cliSessionId,
-          turns: slice,
-          hasOlderTurns: older.length > slice.length,
-          ...(slice[0] ? { oldestTurnIndex: slice[0].turnIndex } : {})
+          turns: wireSlice,
+          hasOlderTurns,
+          ...(wireSlice[0] ? { oldestTurnIndex: wireSlice[0].turnIndex } : {}),
+          ...(coldHistory.truncation ? { historyTruncation: coldHistory.truncation } : {})
         });
       }
       case "view.blockDetail": {
@@ -7144,11 +9259,34 @@ export default defineService({
         const blockId = asNonEmptyString(payload.blockId);
         if (!cliSessionId || !blockId) throw new Error("cliSessionId and blockId are required.");
         const live = sessions.get(cliSessionId);
+        const hist = historyRecords.get(cliSessionId);
         if (live) {
           const full = live.blockFullText.get(blockId);
           if (full !== undefined) {
             return toStrictJsonValue({ cliSessionId, blockId, text: full, totalTextChars: full.length });
           }
+        }
+        const coldRef =
+          live?.coldHistory.coldBlockIndex[blockId] ?? hist?.coldHistory?.coldBlockIndex[blockId];
+        if (coldRef) {
+          const readCtx = lifecycleContext ?? context;
+          if (coldRef.pageKey.startsWith(CHECKPOINT_BLOCK_PAGE_PREFIX)) {
+            const text = await readColdBlockPageStrict(readCtx, coldRef.pageKey);
+            return toStrictJsonValue({ cliSessionId, blockId, text, totalTextChars: text.length });
+          }
+          const loaded = await readColdTurnPageStrict(readCtx, coldRef.pageKey);
+          const embedded = loaded.fullBlockTexts[blockId];
+          if (embedded !== undefined) {
+            return toStrictJsonValue({ cliSessionId, blockId, text: embedded, totalTextChars: embedded.length });
+          }
+          for (const turn of loaded.turns) {
+            const blk = turn.blocks.find((b) => b.id === blockId);
+            if (blk) {
+              return toStrictJsonValue({ cliSessionId, blockId, text: blk.text, totalTextChars: blk.text.length });
+            }
+          }
+        }
+        if (live) {
           for (const turn of live.turns) {
             const blk = turn.blocks.find((b) => b.id === blockId);
             if (blk) {
@@ -7156,7 +9294,6 @@ export default defineService({
             }
           }
         }
-        const hist = historyRecords.get(cliSessionId);
         if (hist) {
           for (const turn of hist.turns) {
             const blk = turn.blocks.find((b) => b.id === blockId);
@@ -7226,31 +9363,93 @@ export default defineService({
       persistTimer = undefined;
     }
     for (const session of sessions.values()) {
-      clearSessionFullText(session);
+      clearInteractiveIdleTimer(session);
       if (session.emitTimer) {
         clearTimeout(session.emitTimer);
         session.emitTimer = undefined;
       }
-      if (session.claudeSession) {
-        await session.claudeSession.stop().catch(() => undefined);
-        session.claudeSession = undefined;
-      }
-      if (session.acpSession) {
-        await session.acpSession.stop(context.process).catch(() => undefined);
-        session.acpSession = undefined;
-      }
-      if (!session.codexHost && session.processId && !session.executionSettled) {
-        await context.process.stop(session.processId).catch(() => undefined);
-      }
-      session.codexHost = undefined;
-      session.executionSettled = true;
-      if (!isTerminalCliStatus(session.status)) {
-        session.status = "stopped";
-      }
-      historyRecords.set(session.cliSessionId, toPersisted(session));
     }
-    await codexPool.stopAll(context.process).catch(() => undefined);
-    await flushDirtyPersistence(context, true);
+
+    await drainActiveSessionMutationGates(5_000);
+
+    for (const session of sessions.values()) {
+      const hadCodex = Boolean(session.codexHost);
+      let settled = session.executionSettled;
+      if (session.claudeSession) {
+        const res = await session.claudeSession.stop(context.process).catch((err) => ({
+          executionSettled: false,
+          error: err instanceof Error ? err.message : String(err)
+        }));
+        settled = res.executionSettled;
+        if (settled) session.claudeSession = undefined;
+      } else if (session.acpSession) {
+        const res = await session.acpSession.stop(context.process).catch((err) => ({
+          executionSettled: false,
+          error: err instanceof Error ? err.message : String(err)
+        }));
+        settled = res.executionSettled;
+        if (settled) session.acpSession = undefined;
+      } else if (!hadCodex && session.processId && !session.executionSettled) {
+        const res = await context.process.stop(session.processId).catch(() => ({ executionSettled: false }));
+        settled = res.executionSettled === true;
+      }
+      if (!hadCodex) {
+        session.executionSettled = settled;
+        if (settled && !isTerminalCliStatus(session.status)) {
+          session.status = "stopped";
+          session.endedAt = session.endedAt ?? new Date().toISOString();
+        }
+      }
+    }
+
+    const codexResults = await codexPool.stopAll(context.process).catch(() => []);
+    const settledHostMap = new Map<CodexSharedHost, boolean>();
+    for (const entry of codexResults) {
+      settledHostMap.set(entry.host, entry.executionSettled);
+    }
+    for (const session of sessions.values()) {
+      if (session.codexHost) {
+        const hostSettled = settledHostMap.get(session.codexHost) ?? session.codexHost.settled;
+        session.executionSettled = hostSettled;
+        if (hostSettled) {
+          session.codexHost = undefined;
+          if (!isTerminalCliStatus(session.status)) {
+            session.status = "stopped";
+            session.endedAt = session.endedAt ?? new Date().toISOString();
+          }
+        }
+      }
+    }
+
+    await flushDirtyPersistence(context, true).catch(() => undefined);
+
+    for (const session of sessions.values()) {
+      clearInteractiveIdleTimer(session);
+      if (session.emitTimer) {
+        clearTimeout(session.emitTimer);
+        session.emitTimer = undefined;
+      }
+      session.waiters.clear();
+      clearSessionFullText(session);
+    }
+    sessions.clear();
+    historyRecords.clear();
+    dirtySessionIds.clear();
+    deletedSessionIds.clear();
+    checkpointRevisions.clear();
+    quarantinedCorruptSessions.clear();
+    globalFullTextOrder.clear();
+    globalFullTextBytes = 0;
+    modelCatalogCache.clear();
+    observedEngineModels.clear();
+    providerSlashCommands.clear();
+    cachedEngineSnapshot = {};
+    cachedEngineHydratedFromDisk = false;
+    focusedCliSessionId = undefined;
+    enginePreferences = {};
+    dirtyIndex = false;
+    dirtyPrefs = false;
+    dirtyProviderCache = false;
     lifecycleContext = undefined;
   }
 });

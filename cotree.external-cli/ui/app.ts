@@ -40,6 +40,7 @@ import {
   type BlockActionCallbacks,
   type TurnDomHandle
 } from "./render-blocks.js";
+import { disposeTurnNodeMap, setBoundedLru } from "./ui-cleanup.js";
 import {
   formatCatalogHint,
   formatModelBadge,
@@ -1434,7 +1435,7 @@ function saveActiveDetailState(): void {
   if (!detailSessionId) return;
   detailDrafts.set(detailSessionId, el<HTMLTextAreaElement>("detail-input").value);
   if (detailTranscript && detailTranscript.summary.cliSessionId === detailSessionId) {
-    detailCache.set(detailSessionId, {
+    setBoundedLru(detailCache, detailSessionId, {
       transcript: detailTranscript,
       scrollTop: el("detail-stream-viewport").scrollTop,
       cachedAt: Date.now()
@@ -1505,7 +1506,7 @@ async function openDetailSession(
       applyDeltasToDetail(targetId, res.deltas, res.latestSeq);
     } else if (res.transcript) {
       mountDetailTranscript(res.transcript);
-      detailCache.set(targetId, {
+      setBoundedLru(detailCache, targetId, {
         transcript: res.transcript,
         scrollTop: el("detail-stream-viewport").scrollTop,
         cachedAt: Date.now()
@@ -1792,7 +1793,7 @@ async function reconcileActiveDetail(): Promise<void> {
     }
   } else if (res.transcript) {
     mountDetailTranscript(res.transcript, nearBottom ? {} : { restoreScrollTop: prevScrollTop });
-    detailCache.set(targetId, {
+    setBoundedLru(detailCache, targetId, {
       transcript: res.transcript,
       scrollTop: el("detail-stream-viewport").scrollTop,
       cachedAt: Date.now()
@@ -2064,7 +2065,7 @@ function applySidecarSessionDeleted(deletedId: string): void {
     detailSessionId = undefined;
     detailTranscript = null;
     detailAppliedDeltaSeq = 0;
-    detailTurnNodes.clear();
+    disposeTurnNodeMap(detailTurnNodes);
     detailOptimisticNodes.clear();
     el("detail-turns-container").replaceChildren();
     el("detail-interventions-list").replaceChildren();
@@ -2237,7 +2238,9 @@ el("detail-followup-mode").addEventListener("click", () => {
 // Live SSE (Split Protocol: Rail + Live 60fps Transcript Deltas + Focus)
 // ============================================================================
 
-view.services.subscribe(SERVICE_ID, (event) => {
+let disposedView = false;
+let unsubscribeServiceEvents: (() => Promise<void>) | undefined;
+void view.services.subscribe(SERVICE_ID, (event) => {
   lastSseEventAt = Date.now();
   const payload = (event.payload ?? {}) as Record<string, unknown>;
   switch (event.topic) {
@@ -2318,7 +2321,13 @@ view.services.subscribe(SERVICE_ID, (event) => {
       break;
     }
   }
-});
+}).then((unsub) => {
+  if (disposedView) {
+    void unsub().catch(() => undefined);
+    return;
+  }
+  unsubscribeServiceEvents = unsub;
+}).catch(() => undefined);
 
 // Reconciliation on tab visibility / window focus / SSE silence watchdog (15s)
 document.addEventListener("visibilitychange", () => {
@@ -2333,7 +2342,7 @@ window.addEventListener("focus", () => {
     void reconcileSidecar(false);
   }
 });
-window.setInterval(() => {
+const silenceWatchdogTimer = window.setInterval(() => {
   refreshAllSilenceBadges();
   if (!document.hidden && hasAnyRunningSession() && Date.now() - lastSseEventAt >= 10_000) {
     void reconcileSidecar(false);
@@ -2347,12 +2356,21 @@ void view.context
     applyPluginViewAppearance(ctx);
   })
   .catch(() => undefined);
-view.context.subscribe((ctx) => {
+const unsubscribeContext = view.context.subscribe((ctx) => {
   applyPluginViewAppearance(ctx);
   if (ctx.visible && !wasViewVisible) {
     refreshAllSilenceBadges();
     void reconcileSidecar(false);
   }
   wasViewVisible = ctx.visible;
+});
+window.addEventListener("beforeunload", () => {
+  disposedView = true;
+  window.clearInterval(silenceWatchdogTimer);
+  void unsubscribeServiceEvents?.().catch(() => undefined);
+  unsubscribeServiceEvents = undefined;
+  unsubscribeContext();
+  disposeTurnNodeMap(detailTurnNodes);
+  detailCache.clear();
 });
 void loadInspect(false);
