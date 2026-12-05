@@ -288,14 +288,22 @@ export function createManifest() {
             maximum: 3_600_000,
             description: "Activity-renewed silence timeout in ms for ACP session/prompt turns (default 900000, range 60000..3600000)."
           },
+          interactiveIdleTimeoutMs: {
+            type: "integer",
+            minimum: 0,
+            maximum: 7_200_000,
+            description: "Idle hibernation timeout in ms for interactive CLI subprocesses that support native externalSessionId resume (default 1500000 = 25m; set 0 to disable; never hibernates sessions with pending interventions)."
+          },
           historyLimits: {
             type: "object",
             additionalProperties: false,
             properties: {
               maxSessions: { type: "integer", minimum: 1, maximum: 500 },
-              maxTurnsPerSession: { type: "integer", minimum: 1, maximum: 500 }
+              maxTurnsPerSession: { type: "integer", minimum: 1, maximum: 500 },
+              hotWindowTurns: { type: "integer", minimum: 2, maximum: 200 },
+              maxHotHistoryBytes: { type: "integer", minimum: 16_384, maximum: 134_217_728 }
             },
-            description: "Persisted session & turn history retention limits (default 48 sessions / 64 turns, max 500 / 500)."
+            description: "Persisted session & turn history retention limits plus hot-memory paging budgets (default 48 sessions / 64 turns / 16 hot window turns / 16 MiB hot history budget)."
           },
           acpCommandOverride: {
             type: "string",
@@ -315,9 +323,12 @@ export function createManifest() {
         extraEnvAllowlist: [],
         defaultPermissionMode: "full_access",
         acpSilenceTimeoutMs: 900_000,
+        interactiveIdleTimeoutMs: 1_500_000,
         historyLimits: {
           maxSessions: 48,
-          maxTurnsPerSession: 64
+          maxTurnsPerSession: 64,
+          hotWindowTurns: 16,
+          maxHotHistoryBytes: 16 * 1024 * 1024
         },
         acpCommandOverride: "",
         customCliAllowlist: []

@@ -66,12 +66,32 @@ function isUnsupportedExcludeTurnsError(message: string): boolean {
   );
 }
 
+function isDefinitivelyUndispatchedSpawnError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const rec = error as {
+    execution?: unknown;
+    executionSettled?: unknown;
+    details?: unknown;
+    output?: unknown;
+  };
+  const candidates = [rec, asObject(rec.details), asObject(rec.output)];
+  for (const candidate of candidates) {
+    if (candidate.execution === "not_started" && candidate.executionSettled !== false) {
+      return true;
+    }
+  }
+  return false;
+}
+
+let nextCodexHostGeneration = 1;
+
 /**
  * Single shared `codex app-server` process multiplexing multiple concurrent Codex threads
  * by `threadId` (per workspace + extraArgs signature), with automatic crash/hang retirement.
  */
 export class CodexSharedHost {
   readonly hostKey: string;
+  readonly hostGeneration: number;
   readonly cwdRelative: string;
   readonly extraArgs: string[];
 
@@ -87,6 +107,15 @@ export class CodexSharedHost {
   private threadCallbacks = new Map<string, CodexThreadCallbacks>();
   private threadClosings = new Map<string, Array<() => void>>();
   private lastBoundThreadId: string | undefined;
+  private processSettled = false;
+  private spawnState: "idle" | "in_flight" | "started" | "not_started" | "dispatch_unconfirmed" = "idle";
+  private spawnRequestKey: string | undefined;
+  private spawnInFlight: Promise<void> | undefined;
+  private pendingRetireStopClient: PluginServiceContext["process"] | undefined;
+  private pendingRetireReason: string | undefined;
+  private inFlightStop: Promise<{ executionSettled: boolean; error?: string }> | undefined;
+  private lastStopError: string | undefined;
+  private pendingRetireCallbacks: CodexThreadCallbacks[] = [];
 
   private readonly readRetryBackoffMs: readonly number[];
 
@@ -98,9 +127,26 @@ export class CodexSharedHost {
     options: { readRetryBackoffMs?: readonly number[] } = {}
   ) {
     this.hostKey = hostKey;
+    this.hostGeneration = nextCodexHostGeneration++;
     this.cwdRelative = cwdRelative;
     this.extraArgs = [...extraArgs];
     this.readRetryBackoffMs = options.readRetryBackoffMs ?? TRANSIENT_READ_RETRY_BACKOFF_MS;
+  }
+
+  get settled(): boolean {
+    return this.processSettled && !this.spawnInFlight;
+  }
+
+  get isSpawnUnconfirmed(): boolean {
+    return this.spawnState === "dispatch_unconfirmed";
+  }
+
+  get isSpawnNotStarted(): boolean {
+    return this.spawnState === "not_started";
+  }
+
+  get originalSpawnRequestKey(): string | undefined {
+    return this.spawnRequestKey;
   }
 
   get activeThreadCount(): number {
@@ -128,6 +174,30 @@ export class CodexSharedHost {
     if (this.retired) {
       throw new Error("Codex shared host has already retired.");
     }
+    if (this.spawnState === "dispatch_unconfirmed") {
+      // N21: A missing/unconfirmed spawn receipt permanently blocks a second dispatch on the same
+      // host instance so a subsequent pre-dispatch denial can NEVER overwrite the original unsettled request.
+      const reqNote = this.spawnRequestKey ? ` requestKey=${this.spawnRequestKey},` : "";
+      throw Object.assign(
+        new Error(
+          `Shared Codex host (generation=${this.hostGeneration},${reqNote} reason=receipt_missing) has an unconfirmed prior spawn receipt; reconcile the original request before dispatching again.`
+        ),
+        {
+          code: "EXTERNAL_CLI_SPAWN_RECEIPT_UNCONFIRMED",
+          details: {
+            reason: "receipt_missing",
+            executionSettled: false,
+            hostGeneration: this.hostGeneration,
+            ...(this.spawnRequestKey ? { requestKey: this.spawnRequestKey } : {})
+          }
+        }
+      );
+    }
+    if (this.spawnState === "not_started") {
+      throw new Error(
+        `Shared Codex host (generation=${this.hostGeneration}) was rejected before dispatch; allocate a fresh host generation.`
+      );
+    }
     if (this.initialized && this.processId) return;
     if (this.initPromise) {
       await this.initPromise;
@@ -136,16 +206,59 @@ export class CodexSharedHost {
 
     const startPromise = (async () => {
       const args = ["app-server", "--listen", "stdio://", ...this.extraArgs];
-      const spawned = await callContext.process.spawn("codex", args, {
-        requestKey: `codex-shared-${randomUUID().slice(0, 10)}`,
-        cwd: { kind: "workspace-directory", path: this.cwdRelative },
-        env: { ...CODEX_NO_COLOR_ENV },
-        maxOutputBytes: CODEX_ROLLING_WINDOW_BYTES,
-        outputPolicy: "rolling"
+      let spawned: { processId: string };
+      // N11 / N21: Establish the in-flight spawn barrier and bind a single requestKey to this host
+      // generation BEFORE invoking transport so synchronous throws or lost receipts cannot corrupt state.
+      let resolveSpawnBarrier!: () => void;
+      const spawnBarrier = new Promise<void>((resolve) => {
+        resolveSpawnBarrier = resolve;
       });
-      this.processId = spawned.processId;
+      const requestKey = `codex-shared-${randomUUID().slice(0, 10)}`;
+      this.spawnRequestKey = requestKey;
+      this.spawnState = "in_flight";
+      this.spawnInFlight = spawnBarrier;
+      try {
+        spawned = await callContext.process.spawn("codex", args, {
+          requestKey,
+          cwd: { kind: "workspace-directory", path: this.cwdRelative },
+          env: { ...CODEX_NO_COLOR_ENV },
+          maxOutputBytes: CODEX_ROLLING_WINDOW_BYTES,
+          outputPolicy: "rolling"
+        });
+        this.processId = spawned.processId;
+        this.processSettled = false;
+        this.spawnState = "started";
+      } catch (spawnError) {
+        if (isDefinitivelyUndispatchedSpawnError(spawnError)) {
+          this.spawnState = "not_started";
+          this.processSettled = true;
+          this.retired = true;
+          this.lastStopError = undefined;
+          this.flushPendingRetireCallbacks(this.pendingRetireReason ?? "Codex spawn rejected before dispatch");
+        } else {
+          this.spawnState = "dispatch_unconfirmed";
+          this.processSettled = false;
+          this.lastStopError = spawnError instanceof Error ? spawnError.message : String(spawnError);
+        }
+        throw spawnError;
+      } finally {
+        if (this.spawnInFlight === spawnBarrier) {
+          this.spawnInFlight = undefined;
+        }
+        resolveSpawnBarrier();
+      }
+
+      if (this.retired) {
+        // F09-R4: Host was retired while spawn was in flight. Stop the late-arriving PID and
+        // verify settlement before returning so the generation is never orphaned or prematurely replaced.
+        const stopClient = this.pendingRetireStopClient ?? callContext.process;
+        const stopReason = this.pendingRetireReason ?? "Codex shared host retired while spawning";
+        await this.retire(stopReason, stopClient);
+        throw new Error("Codex shared host retired while starting.");
+      }
+
       this.stdoutLineBuffer = "";
-      this.startReader(spawned.processId);
+      this.startReader(spawned!.processId);
 
       try {
         await this.sendRpc(
@@ -630,36 +743,185 @@ export class CodexSharedHost {
     });
   }
 
-  async retire(
-    reason: string,
-    processClient?: PluginServiceContext["process"],
-    exitCode?: number,
-    signal?: string
-  ): Promise<void> {
-    if (this.retired) return;
-    this.retired = true;
-    this.initialized = false;
-    const pid = this.processId;
-    for (const [id, pending] of [...this.pendingRpc.entries()]) {
-      clearTimeout(pending.timer);
-      this.pendingRpc.delete(id);
-      pending.reject(new Error(`Codex RPC '${pending.method}' failed: ${reason}`));
-    }
-    for (const waiters of this.threadClosings.values()) {
-      for (const wake of waiters) wake();
-    }
-    this.threadClosings.clear();
-    const callbacks = [...this.threadCallbacks.values()];
-    this.threadCallbacks.clear();
-    if (pid && processClient) {
-      await processClient.stop(pid).catch(() => undefined);
-    }
+  private flushPendingRetireCallbacks(reason: string, exitCode?: number, signal?: string): void {
+    const callbacks = this.pendingRetireCallbacks.splice(0, this.pendingRetireCallbacks.length);
     for (const cb of callbacks) {
       try {
         cb.onHostRetired(reason, exitCode, signal);
       } catch {
         // Isolate subscriber errors.
       }
+    }
+  }
+
+  async retire(
+    reason: string,
+    processClient?: PluginServiceContext["process"],
+    exitCode?: number,
+    signal?: string,
+    options?: { confirmedExited?: boolean }
+  ): Promise<{ executionSettled: boolean; error?: string }> {
+    if (!this.retired) {
+      this.retired = true;
+      this.initialized = false;
+      for (const [id, pending] of [...this.pendingRpc.entries()]) {
+        clearTimeout(pending.timer);
+        this.pendingRpc.delete(id);
+        pending.reject(new Error(`Codex RPC '${pending.method}' failed: ${reason}`));
+      }
+      for (const waiters of this.threadClosings.values()) {
+        for (const wake of waiters) wake();
+      }
+      this.threadClosings.clear();
+      this.pendingRetireCallbacks.push(...this.threadCallbacks.values());
+      this.threadCallbacks.clear();
+    }
+
+    if (this.spawnInFlight) {
+      // F09-R4 / N11: Allow an already-rejected / same-turn pre-dispatch denial to settle without
+      // stalling shutdown on a genuinely pending spawn. If spawn is still in flight afterward, do
+      // NOT claim settled or allow same-key replacement until spawn completes and any late PID stops.
+      if (processClient) this.pendingRetireStopClient = processClient;
+      this.pendingRetireReason = reason;
+      let yieldTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          this.spawnInFlight,
+          new Promise<void>((resolve) => {
+            yieldTimer = setTimeout(resolve, 0);
+            yieldTimer.unref?.();
+          })
+        ]);
+      } finally {
+        if (yieldTimer !== undefined) clearTimeout(yieldTimer);
+      }
+      if (this.spawnState === "in_flight" || Boolean(this.spawnInFlight)) {
+        const error = `Shared Codex host (generation=${this.hostGeneration}) spawn is still in flight; exit cannot be settled before spawn completes.`;
+        this.lastStopError = error;
+        return { executionSettled: false, error };
+      }
+    }
+
+    /**
+     * N30: Read-only reconciliation for a `dispatch_unconfirmed` spawn using the host's scoped
+     * `process.list({ requestKey })`. Never treats an empty list as exit proof: only a snapshot
+     * matching this host's exact `spawnRequestKey` can bind `processId` or settle the generation.
+     */
+    if (!this.processId && this.spawnState === "dispatch_unconfirmed" && options?.confirmedExited !== true && processClient) {
+      await this.reconcileUnconfirmedSpawn(processClient).catch(() => undefined);
+    }
+
+    const pid = this.processId;
+    if (!pid && this.spawnState === "dispatch_unconfirmed" && options?.confirmedExited !== true) {
+      const error = this.lastStopError ?? `Shared Codex host (generation=${this.hostGeneration}) spawn failed without pre-dispatch proof; process settlement cannot be assumed.`;
+      this.lastStopError = error;
+      return { executionSettled: false, error };
+    }
+    if (!pid || options?.confirmedExited === true) {
+      this.processSettled = true;
+      this.lastStopError = undefined;
+      this.flushPendingRetireCallbacks(reason, exitCode, signal);
+      return { executionSettled: true };
+    }
+    if (this.processSettled) {
+      this.flushPendingRetireCallbacks(reason, exitCode, signal);
+      return { executionSettled: true };
+    }
+    if (this.inFlightStop) {
+      return this.inFlightStop;
+    }
+    if (!processClient) {
+      const error = this.lastStopError ?? `Shared Codex process ${pid} exit is not confirmed (${reason}).`;
+      this.lastStopError = error;
+      return { executionSettled: false, error };
+    }
+
+    const run = (async (): Promise<{ executionSettled: boolean; error?: string }> => {
+      try {
+        const snap = await processClient.stop(pid);
+        if (snap.executionSettled === true) {
+          this.processSettled = true;
+          this.lastStopError = undefined;
+          this.flushPendingRetireCallbacks(reason, snap.exitCode ?? exitCode, snap.signal ?? signal);
+          return { executionSettled: true };
+        }
+        const error = `Shared Codex process ${pid} stop did not confirm execution settlement (state=${snap.state}).`;
+        this.lastStopError = error;
+        return { executionSettled: false, error };
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        this.lastStopError = error;
+        return { executionSettled: false, error };
+      }
+    })().finally(() => {
+      if (this.inFlightStop === run) {
+        this.inFlightStop = undefined;
+      }
+    });
+    this.inFlightStop = run;
+    return run;
+  }
+
+  /**
+   * N30: Query the host broker read-only by this generation's original `spawnRequestKey`.
+   * - If the host reports a matching invocation with `executionSettled === true`, bind `processId`
+   *   and settle this generation so the config key can be safely reused.
+   * - If the host reports a matching live invocation (`executionSettled !== true`), bind `processId`
+   *   so `retire()` can stop it and collect its authoritative exit receipt.
+   * - If no matching snapshot is returned (or the query fails), keep `dispatch_unconfirmed` and
+   *   `executionSettled = false` — absence from `list()` is never treated as proof of exit.
+   */
+  async reconcileUnconfirmedSpawn(
+    processClient: PluginServiceContext["process"]
+  ): Promise<{ reconciled: boolean; processId?: string; executionSettled: boolean; error?: string }> {
+    if (this.spawnState !== "dispatch_unconfirmed" || !this.spawnRequestKey) {
+      return {
+        reconciled: false,
+        ...(this.processId ? { processId: this.processId } : {}),
+        executionSettled: this.processSettled
+      };
+    }
+    if (typeof processClient?.list !== "function") {
+      return { reconciled: false, executionSettled: false, error: "Process broker list() unavailable for reconciliation." };
+    }
+    try {
+      const snapshots = await processClient.list({ requestKey: this.spawnRequestKey });
+      const matched = Array.isArray(snapshots)
+        ? snapshots.find(
+            (snap) =>
+              Boolean(snap) &&
+              typeof snap.processId === "string" &&
+              snap.processId.length > 0 &&
+              snap.requestKey === this.spawnRequestKey
+          )
+        : undefined;
+      if (!matched) {
+        return {
+          reconciled: false,
+          executionSettled: false,
+          error: `No authoritative host record matched requestKey=${this.spawnRequestKey}; remaining unsettled.`
+        };
+      }
+      this.processId = matched.processId;
+      this.spawnState = "started";
+      if (matched.executionSettled === true) {
+        this.processSettled = true;
+        this.retired = true;
+        this.lastStopError = undefined;
+        this.flushPendingRetireCallbacks(
+          `Codex spawn reconciled as settled (requestKey=${this.spawnRequestKey})`,
+          matched.exitCode,
+          matched.signal
+        );
+        return { reconciled: true, processId: matched.processId, executionSettled: true };
+      }
+      return { reconciled: true, processId: matched.processId, executionSettled: false };
+    } catch (err) {
+      return {
+        reconciled: false,
+        executionSettled: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
     }
   }
 
@@ -726,7 +988,8 @@ export class CodexSharedHost {
               `Codex shared process exited (state=${page.state}, exitCode=${page.exitCode ?? "none"})`,
               undefined,
               page.exitCode,
-              page.signal
+              page.signal,
+              { confirmedExited: true }
             );
             break;
           }
@@ -817,6 +1080,7 @@ export class CodexSharedHost {
 
 export class CodexSharedHostPool {
   private readonly hosts = new Map<string, CodexSharedHost>();
+  private readonly unsettledHosts = new Set<CodexSharedHost>();
 
   constructor(private readonly getLifecycleContext: () => PluginServiceContext | undefined) {}
 
@@ -825,13 +1089,137 @@ export class CodexSharedHostPool {
     return JSON.stringify([ws, cwdRelative, extraArgs]);
   }
 
+  private pruneSettledHosts(): void {
+    for (const host of [...this.unsettledHosts]) {
+      if (host.settled) {
+        this.unsettledHosts.delete(host);
+      }
+    }
+  }
+
   getOrCreate(executionWorkspace: string, cwdRelative: string, extraArgs: string[]): CodexSharedHost {
+    this.pruneSettledHosts();
     const key = this.makeKey(executionWorkspace, cwdRelative, extraArgs);
     const existing = this.hosts.get(key);
-    if (existing && !existing.retired) return existing;
+    if (existing) {
+      if (existing.isSpawnUnconfirmed) {
+        // N21: Retain unconfirmed spawn generation in unsettledHosts and block both reentry and replacement.
+        this.unsettledHosts.add(existing);
+        this.hosts.delete(key);
+      } else if (!existing.retired && !existing.isSpawnNotStarted) {
+        return existing;
+      } else if (!existing.settled) {
+        this.unsettledHosts.add(existing);
+        this.hosts.delete(key);
+      } else {
+        this.hosts.delete(key);
+      }
+    }
+    for (const unsettled of this.unsettledHosts) {
+      if (unsettled.hostKey === key && !unsettled.settled) {
+        const pidLabel = unsettled.processId ? `pid=${unsettled.processId}, ` : "";
+        const reqLabel = unsettled.originalSpawnRequestKey ? `requestKey=${unsettled.originalSpawnRequestKey}, ` : "";
+        throw new Error(
+          `Previous shared Codex host (${pidLabel}${reqLabel}generation=${unsettled.hostGeneration}) is still unsettled pending settlement; confirm its exit before creating a replacement host.`
+        );
+      }
+    }
     const host = new CodexSharedHost(this.getLifecycleContext, key, cwdRelative, extraArgs);
     this.hosts.set(key, host);
     return host;
+  }
+
+  /**
+   * N30: Async acquisition entrypoint for normal service operations (`start`, `importNative`,
+   * `fork`, `listNativeSessions`). Before enforcing single-generation admission in `getOrCreate`,
+   * runs scoped read-only `process.list({ requestKey })` reconciliation on any `dispatch_unconfirmed`
+   * generation matching this exact config key so an already-settled (or recoverable) process frees
+   * the key without requiring full service shutdown. When the host has no authoritative record,
+   * the generation stays strictly unsettled with zero spawn replay.
+   */
+  async acquireHost(
+    executionWorkspace: string,
+    cwdRelative: string,
+    extraArgs: string[],
+    processClient?: PluginServiceContext["process"]
+  ): Promise<CodexSharedHost> {
+    if (processClient) {
+      const key = this.makeKey(executionWorkspace, cwdRelative, extraArgs);
+      await this.reconcileUnconfirmedForKey(key, processClient);
+    }
+    return this.getOrCreate(executionWorkspace, cwdRelative, extraArgs);
+  }
+
+  private async reconcileSingleHost(
+    host: CodexSharedHost,
+    processClient: PluginServiceContext["process"]
+  ): Promise<{
+    host: CodexSharedHost;
+    hostKey: string;
+    requestKey?: string;
+    processId: string;
+    executionSettled: boolean;
+    error?: string;
+  }> {
+    let settled = host.settled;
+    let err: string | undefined;
+    if (host.isSpawnUnconfirmed && !settled) {
+      const recon = await host.reconcileUnconfirmedSpawn(processClient);
+      settled = recon.executionSettled && host.settled;
+      err = recon.error;
+      if (recon.reconciled && !settled) {
+        const stopRes = await host.retire("reconciling recovered unconfirmed spawn", processClient);
+        settled = stopRes.executionSettled && host.settled;
+        err = stopRes.error;
+      }
+    } else if (!settled && host.retired && host.processId) {
+      const stopRes = await host.retire("retrying unsettled host settlement", processClient);
+      settled = stopRes.executionSettled && host.settled;
+      err = stopRes.error;
+    }
+    if (settled) {
+      this.unsettledHosts.delete(host);
+      if (this.hosts.get(host.hostKey) === host) {
+        this.hosts.delete(host.hostKey);
+      }
+    } else {
+      this.unsettledHosts.add(host);
+      if (this.hosts.get(host.hostKey) === host) {
+        this.hosts.delete(host.hostKey);
+      }
+    }
+    return {
+      host,
+      hostKey: host.hostKey,
+      ...(host.originalSpawnRequestKey ? { requestKey: host.originalSpawnRequestKey } : {}),
+      processId: host.processId,
+      executionSettled: settled,
+      ...(err ? { error: err } : {})
+    };
+  }
+
+  async reconcileUnconfirmedForKey(
+    hostKey: string,
+    processClient: PluginServiceContext["process"]
+  ): Promise<
+    Array<{
+      host: CodexSharedHost;
+      hostKey: string;
+      requestKey?: string;
+      processId: string;
+      executionSettled: boolean;
+      error?: string;
+    }>
+  > {
+    this.pruneSettledHosts();
+    const candidates = [...new Set<CodexSharedHost>([...this.hosts.values(), ...this.unsettledHosts.values()])].filter(
+      (host) => host.hostKey === hostKey && !host.settled && (host.isSpawnUnconfirmed || (host.retired && Boolean(host.processId)))
+    );
+    const results = [];
+    for (const host of candidates) {
+      results.push(await this.reconcileSingleHost(host, processClient));
+    }
+    return results;
   }
 
   findWarmHost(executionWorkspace?: string): CodexSharedHost | undefined {
@@ -844,17 +1232,96 @@ export class CodexSharedHostPool {
     return undefined;
   }
 
-  async stopHostIfIdle(host: CodexSharedHost, processClient: PluginServiceContext["process"]): Promise<void> {
-    if (host.activeThreadCount > 0) return;
-    await host.retire("all threads stopped", processClient);
+  async stopHostIfIdle(
+    host: CodexSharedHost,
+    processClient: PluginServiceContext["process"]
+  ): Promise<{ stoppedHost: boolean; executionSettled: boolean; error?: string }> {
+    if (host.activeThreadCount > 0) {
+      return { stoppedHost: false, executionSettled: true };
+    }
+    // F09-R4: Reserve unsettled generation synchronously BEFORE awaiting retire() so concurrent
+    // same-key getOrCreate() calls cannot admit a replacement while broker.stop() is in flight.
+    if (!host.settled) {
+      this.unsettledHosts.add(host);
+    }
     if (this.hosts.get(host.hostKey) === host) {
       this.hosts.delete(host.hostKey);
     }
+    const result = await host.retire("all threads stopped", processClient);
+    if (result.executionSettled && host.settled) {
+      this.unsettledHosts.delete(host);
+    } else {
+      this.unsettledHosts.add(host);
+    }
+    return { stoppedHost: true, ...result };
   }
 
-  async stopAll(processClient: PluginServiceContext["process"]): Promise<void> {
-    const all = [...this.hosts.values()];
+  /**
+   * N30: Reconcile any unconfirmed spawn generations in the pool against the host's scoped
+   * `process.list({ requestKey })`, binding recovered PIDs and retiring/settling them so
+   * configuration keys are released once authoritative host evidence exists.
+   */
+  async reconcileUnconfirmed(
+    processClient: PluginServiceContext["process"]
+  ): Promise<
+    Array<{
+      host: CodexSharedHost;
+      hostKey: string;
+      requestKey?: string;
+      processId: string;
+      executionSettled: boolean;
+      error?: string;
+    }>
+  > {
+    this.pruneSettledHosts();
+    const candidates = [...new Set<CodexSharedHost>([...this.hosts.values(), ...this.unsettledHosts.values()])].filter(
+      (host) => host.isSpawnUnconfirmed && !host.settled
+    );
+    const results = [];
+    for (const host of candidates) {
+      results.push(await this.reconcileSingleHost(host, processClient));
+    }
+    return results;
+  }
+
+  async stopAll(
+    processClient: PluginServiceContext["process"]
+  ): Promise<
+    Array<{
+      host: CodexSharedHost;
+      hostKey: string;
+      hostGeneration: number;
+      processId: string;
+      executionSettled: boolean;
+      error?: string;
+    }>
+  > {
+    this.pruneSettledHosts();
+    const all = [...new Set<CodexSharedHost>([...this.hosts.values(), ...this.unsettledHosts.values()])];
+    // F09-R4: Reserve unsettled generations synchronously BEFORE clearing `hosts` and awaiting retire(),
+    // eliminating the in-flight stop window where getOrCreate() could admit a same-key successor early.
+    for (const host of all) {
+      if (!host.settled) {
+        this.unsettledHosts.add(host);
+      }
+    }
     this.hosts.clear();
-    await Promise.all(all.map((host) => host.retire("service stopping", processClient)));
+    return Promise.all(
+      all.map(async (host) => {
+        const res = await host.retire("service stopping", processClient);
+        if (res.executionSettled && host.settled) {
+          this.unsettledHosts.delete(host);
+        } else {
+          this.unsettledHosts.add(host);
+        }
+        return {
+          host,
+          hostKey: host.hostKey,
+          hostGeneration: host.hostGeneration,
+          processId: host.processId,
+          ...res
+        };
+      })
+    );
   }
 }

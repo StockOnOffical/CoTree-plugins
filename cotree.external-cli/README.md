@@ -2,6 +2,20 @@
 
 以非入侵 CoTree 核心的方式，通过 CoTree Plugin SDK (`manifestVersion: 4`, Service Runtime + `workspaceScope: "control"` + `outputPolicy: "rolling"` + `processEnvironmentInherit` + `session.wake`) 统一托管全部 9 个外部 Agent CLI（**Codex CLI**、**Claude Code CLI**、**Antigravity CLI (`agy`)**、**Gemini CLI**、**OpenCode**、**Qwen Code**、**Kiro CLI**、**Goose**、**自定义 ACP**）及白名单内可选本地 CLI（`aider`/`cline`/`cursor-agent`/`copilot`/`amp`/`droid`）的完整生命周期，并提供**双视图可视化控制面**（右侧 Sidecar 态势栏 + 主画布全屏 Transcript 会话详情页）。
 
+## v0.8.7 原子持久化、无损冷分页与内存加固（2026-12-05）
+
+1. **SQLite 原子多键提交与 Sync-Before-Ack 强一致**：
+   - 借助 `ControlStore.batch(operations, guards)` 与 `control_state_epoch` 命名空间单调修订水位，将冷页（`tpage:`/`bpage:`）、会话清单（`session:<id>`）、v4 索引（`index`：`activeSessionIds` + 有界 `sessionIds`）与旧页/淘汰会话清理合并为单次 SQLite `BEGIN IMMEDIATE ... COMMIT` 原子事务，根除跨键撕裂、孤页泄漏与删除-重建修订号 ABA 问题。
+   - 用户显式变更（`undoTurn`、`setModes`、`delete`、`view.setPreference`）统一采用 **Sync-Before-Ack** 与按会话模块级串行门闸（`withSessionMutationGate`）：所有写入必须先在 SQLite 原子提交成功后再更新内存并返回成功；遇并发修订冲突（`CONTROL_STATE_CONFLICT`）、存储 I/O 或配额错误直接显式拒绝且不篡改内存态、不堆积内存待重试队列。
+   - 损坏清单严格隔离于 `quarantinedCorruptSessions`（拒绝变更与冷页回收并报 `EXTERNAL_CLI_MANIFEST_CORRUPT`）；启动遗留孤页扫描采用 fail-closed 策略并附带 `index` + 归属清单修订守卫。
+2. **无损冷分页存储、热内存预算与 8 MiB 行缓冲上限**：
+   - 超长活跃会话（> `historyLimits.hotWindowTurns`，默认 16 轮，可经 `COTREE_EXTERNAL_CLI_HOT_WINDOW_TURNS` 调整）及超大块正文（>12 KiB）无损落盘至 `tpage:`/`bpage:`（绝不截断 >60 块、长 prompt 或长标题），`view.transcript`、`view.transcriptPage`、`view.blockDetail`、`read(includeTranscript)`、`fork`、`handoff` 与 `undoTurn` 均支持跨重启按需冷读。
+   - 终态已结算会话落盘脱水（`turnsColdOnDisk: true`）后迁出活跃 `sessions` Map，并统一受 `historyLimits.maxSessions`（默认 48，活跃/待审批会话由 `activeSessionIds` 独立保护不被淘汰）与全局热历史字节预算 `historyLimits.maxHotHistoryBytes`（默认 16 MiB，含聚焦会话已完成轮次）约束；触及存储配额时按最旧冷页原子回收并如实记录 `historyTruncation`。
+   - `stdout`/`stderr` 行缓冲严格受 `COTREE_EXTERNAL_CLI_MAX_LINE_BUFFER_BYTES`（默认 8 MiB）约束，超限单行丢弃并记录 `process.truncated` 诊断。
+3. **可配置交互式空闲休眠与严格 `executionSettled` 对账**：
+   - 新增 `interactiveIdleTimeoutMs`（默认 `1_500_000` ms / 25 分钟，可经 `COTREE_EXTERNAL_CLI_INTERACTIVE_IDLE_MS` 调整，设为 `0` 关闭）：仅对 `idle`、无待审批干预、无排队消息且已捕获 `externalSessionId` 的交互式会话优雅停机休眠，并在收到 broker 肯定 `executionSettled === true` 回执后才标记结算。
+   - 全部适配器停止路径严格校验 `executionSettled`，`CodexSharedHostPool.acquireHost` 在正常同键重试与停机路径统一经只读 `process.list({ requestKey })` 对账收敛 `dispatch_unconfirmed` 代次。
+
 ## v0.8.5 变更说明（自 v0.8.4 升级）
 
 1. **彻底根治外部 CLI 流式中间输出重复渲染（全引擎适用）**：
