@@ -63,6 +63,7 @@ import {
   type NotificationHintPayload
 } from "./notifications.js";
 import { createProviderIcon, createUiIcon, setIconAndText, setOnlyIcon, type UiIconName } from "./icons.js";
+import { disposeTurnNodeMap, setBoundedLru } from "./ui-cleanup.js";
 
 type TranscriptResponse = {
   controlWorkspace: string;
@@ -1193,7 +1194,7 @@ function applyDeltasToCurrentTranscript(
 async function selectSession(targetId: string, options: { forceFull?: boolean; refreshModels?: boolean } = {}): Promise<void> {
   if (selectedId && currentTranscript) {
     composer.saveDraftFor(selectedId);
-    sessionCache.set(selectedId, {
+    setBoundedLru(sessionCache, selectedId, {
       transcript: currentTranscript,
       scrollTop: el("stream-viewport").scrollTop,
       cachedAt: Date.now()
@@ -1246,7 +1247,7 @@ async function selectSession(targetId: string, options: { forceFull?: boolean; r
       applyDeltasToCurrentTranscript(targetId, res.deltas, res.latestSeq);
     } else if (res.transcript) {
       mountFullTranscript(res.transcript);
-      sessionCache.set(targetId, {
+      setBoundedLru(sessionCache, targetId, {
         transcript: res.transcript,
         scrollTop: el("stream-viewport").scrollTop,
         cachedAt: Date.now()
@@ -1345,7 +1346,7 @@ async function reconcileActiveTranscript(force = false): Promise<void> {
       }
     } else if (res.transcript) {
       mountFullTranscript(res.transcript, nearBottom ? {} : { restoreScrollTop: prevScrollTop });
-      sessionCache.set(targetId, {
+      setBoundedLru(sessionCache, targetId, {
         transcript: res.transcript,
         scrollTop: el("stream-viewport").scrollTop,
         cachedAt: Date.now()
@@ -2068,7 +2069,7 @@ function applySessionDeletedLocally(deletedId: string, nextFocusedId?: string | 
     selectedId = undefined;
     currentTranscript = null;
     appliedDeltaSeq = 0;
-    turnNodes.clear();
+    disposeTurnNodeMap(turnNodes);
     optimisticNodes.clear();
     el("turns-container").replaceChildren();
     el("interventions-list").replaceChildren();
@@ -2233,7 +2234,9 @@ el("lightbox-modal").addEventListener("click", (ev) => {
 // Live SSE Subscriptions (Split Protocol)
 // ============================================================================
 
-view.services.subscribe(SERVICE_ID, (event) => {
+let disposedView = false;
+let unsubscribeServiceEvents: (() => Promise<void>) | undefined;
+void view.services.subscribe(SERVICE_ID, (event) => {
   lastSseEventAt = Date.now();
   const payload = (event.payload ?? {}) as Record<string, unknown>;
   switch (event.topic) {
@@ -2318,7 +2321,13 @@ view.services.subscribe(SERVICE_ID, (event) => {
       break;
     }
   }
-});
+}).then((unsub) => {
+  if (disposedView) {
+    void unsub().catch(() => undefined);
+    return;
+  }
+  unsubscribeServiceEvents = unsub;
+}).catch(() => undefined);
 
 // Reconciliation on tab visibility / window focus / SSE silence watchdog (15s)
 document.addEventListener("visibilitychange", () => {
@@ -2333,7 +2342,7 @@ window.addEventListener("focus", () => {
     void reconcileActiveTranscript(false);
   }
 });
-window.setInterval(() => {
+const silenceWatchdogTimer = window.setInterval(() => {
   syncSilenceIndicator(currentTranscript?.summary);
   if (!document.hidden && hasAnyActiveSession() && Date.now() - lastSseEventAt >= 10_000) {
     void reconcileActiveTranscript(false);
@@ -2348,12 +2357,23 @@ void view.context
     applyPluginViewAppearance(ctx);
   })
   .catch(() => undefined);
-view.context.subscribe((ctx) => {
+const unsubscribeContext = view.context.subscribe((ctx) => {
   applyPluginViewAppearance(ctx);
   if (ctx.visible && !wasViewVisible) {
     syncSilenceIndicator(currentTranscript?.summary);
     void reconcileActiveTranscript(false);
   }
   wasViewVisible = ctx.visible;
+});
+window.addEventListener("beforeunload", () => {
+  disposedView = true;
+  window.clearInterval(silenceWatchdogTimer);
+  if (headerDeleteTimer !== undefined) window.clearTimeout(headerDeleteTimer);
+  if (armedRailDeleteTimer !== undefined) window.clearTimeout(armedRailDeleteTimer);
+  void unsubscribeServiceEvents?.().catch(() => undefined);
+  unsubscribeServiceEvents = undefined;
+  unsubscribeContext();
+  disposeTurnNodeMap(turnNodes);
+  sessionCache.clear();
 });
 void loadInitial();

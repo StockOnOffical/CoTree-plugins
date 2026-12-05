@@ -116,6 +116,9 @@ export class UniversalAcpSession {
   private readonly sessionAllowedTools = new Set<string>();
   private readonly promptIdleTimeoutMs: number;
   private readonly readRetryBackoffMs: readonly number[];
+  private processSettled = false;
+  private inFlightStop: Promise<{ executionSettled: boolean; error?: string }> | undefined;
+  private lastStopError: string | undefined;
 
   constructor(
     private readonly engine: CliEngine,
@@ -456,19 +459,52 @@ export class UniversalAcpSession {
     });
   }
 
-  async stop(processClient?: PluginServiceContext["process"]): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.pendingInterventionIds.clear();
-    for (const [id, pending] of [...this.pendingRpc.entries()]) {
-      pending.clearTimer();
-      this.pendingRpc.delete(id);
-      pending.reject(new Error(`ACP RPC '${pending.method}' aborted: session stopped.`));
+  async stop(processClient?: PluginServiceContext["process"]): Promise<{ executionSettled: boolean; error?: string }> {
+    if (!this.closed) {
+      this.closed = true;
+      this.pendingInterventionIds.clear();
+      for (const [id, pending] of [...this.pendingRpc.entries()]) {
+        pending.clearTimer();
+        this.pendingRpc.delete(id);
+        pending.reject(new Error(`ACP RPC '${pending.method}' aborted: session stopped.`));
+      }
+    }
+    if (!this.processId || this.processSettled) {
+      return { executionSettled: true };
+    }
+    if (this.inFlightStop) {
+      return this.inFlightStop;
     }
     const client = processClient ?? this.getLifecycleContext()?.process;
-    if (this.processId && client) {
-      await client.stop(this.processId).catch(() => undefined);
+    if (!client) {
+      const error = this.lastStopError ?? `ACP process ${this.processId} exit is not confirmed: broker unavailable.`;
+      this.lastStopError = error;
+      return { executionSettled: false, error };
     }
+    const pid = this.processId;
+    const run = (async (): Promise<{ executionSettled: boolean; error?: string }> => {
+      try {
+        const snap = await client.stop(pid);
+        if (snap.executionSettled === true) {
+          this.processSettled = true;
+          this.lastStopError = undefined;
+          return { executionSettled: true };
+        }
+        const error = `ACP process ${pid} stop did not confirm execution settlement (state=${snap.state}).`;
+        this.lastStopError = error;
+        return { executionSettled: false, error };
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        this.lastStopError = error;
+        return { executionSettled: false, error };
+      }
+    })().finally(() => {
+      if (this.inFlightStop === run) {
+        this.inFlightStop = undefined;
+      }
+    });
+    this.inFlightStop = run;
+    return run;
   }
 
   private touchActivity(): void {
@@ -654,6 +690,7 @@ export class UniversalAcpSession {
           if (page.exited || page.executionSettled) {
             if (page.more) continue;
             this.processStdout("", true);
+            this.processSettled = true;
             this.closed = true;
             this.pendingInterventionIds.clear();
             for (const [id, pending] of [...this.pendingRpc.entries()]) {
@@ -676,7 +713,9 @@ export class UniversalAcpSession {
             pending.reject(new Error(`ACP reader failed: ${msg}`));
           }
           this.callbacks.onStderr(msg);
-          this.callbacks.onExit(1, undefined);
+          if (this.processSettled) {
+            this.callbacks.onExit(1, undefined);
+          }
         }
       }
     })();

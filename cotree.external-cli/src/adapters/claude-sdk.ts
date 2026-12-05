@@ -96,7 +96,7 @@ class BrokeredClaudeProcess extends EventEmitter implements SpawnedProcess {
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   processId = "";
-
+  private processSettled = false; private inFlightStop?: Promise<{ executionSettled: boolean; error?: string }>; private preferredStopClient?: PluginServiceContext["process"];
   private writeChain: Promise<void> = Promise.resolve();
   private exitedEmitted = false;
   private readonly spawnReady: Promise<string>;
@@ -141,7 +141,7 @@ class BrokeredClaudeProcess extends EventEmitter implements SpawnedProcess {
     this.spawnReady.catch((err) => {
       const error = err instanceof Error ? err : new Error(String(err));
       this.emit("error", error);
-      this.finishExit(1, null);
+      this.processSettled = true; this.finishExit(1, null);
     });
 
     this.stdin = new Writable({
@@ -177,20 +177,20 @@ class BrokeredClaudeProcess extends EventEmitter implements SpawnedProcess {
     }
   }
 
+  setStopClient(client?: PluginServiceContext["process"]): void { if (client) this.preferredStopClient = client; }
   kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
     if (this.killed) return false;
     this.killed = true;
-    this.signalCode = signal;
-    void this.spawnReady
-      .then(async (pid) => {
-        const procClient = this.getLifecycleContext()?.process ?? this.spawnContext.process;
-        await procClient.stop(pid).catch(() => undefined);
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        this.finishExit(this.exitCode, signal);
-      });
+    void this.stopConfirmed(this.preferredStopClient, signal);
     return true;
+  }
+  stopConfirmed(processClient?: PluginServiceContext["process"], signal: NodeJS.Signals = "SIGTERM"): Promise<{ executionSettled: boolean; error?: string }> {
+    if (this.processSettled) return Promise.resolve({ executionSettled: true });
+    if (this.inFlightStop) return this.inFlightStop;
+    const client = processClient ?? this.preferredStopClient ?? this.getLifecycleContext()?.process ?? this.spawnContext.process;
+    const run = runConfirmedClaudeProcessStop(this.spawnReady, client, signal, (c, s) => { this.processSettled = true; this.finishExit(c, s); })
+      .finally(() => { if (this.inFlightStop === run) this.inFlightStop = undefined; });
+    this.inFlightStop = run; return run;
   }
 
   private finishExit(code: number | null, signal: NodeJS.Signals | null): void {
@@ -245,14 +245,14 @@ class BrokeredClaudeProcess extends EventEmitter implements SpawnedProcess {
           if (page.exited || page.executionSettled) {
             if (page.more) continue;
             const sig = typeof page.signal === "string" ? (page.signal as NodeJS.Signals) : null;
-            this.finishExit(typeof page.exitCode === "number" ? page.exitCode : sig ? null : 0, sig);
+            this.processSettled = true; this.finishExit(typeof page.exitCode === "number" ? page.exitCode : sig ? null : 0, sig);
             break;
           }
         }
       } catch (err) {
         if (!this.exitedEmitted) {
           this.onStderr(stripAnsi(err instanceof Error ? err.message : String(err)));
-          this.finishExit(1, null);
+          this.stdout.end();
         }
       }
     })();
@@ -489,17 +489,43 @@ export class ClaudeSdkSession {
     return true;
   }
 
-  async stop(): Promise<void> {
-    if (this.closed) return;
+  private tornDown = false;
+
+  async stop(processClient?: PluginServiceContext["process"]): Promise<{ executionSettled: boolean; error?: string }> {
+    this.brokeredProcess?.setStopClient?.(processClient);
+    this.teardown("Session stopped.");
+    if (this.brokeredProcess) {
+      if (typeof this.brokeredProcess.stopConfirmed === "function") {
+        return this.brokeredProcess.stopConfirmed(processClient, "SIGTERM");
+      }
+      if (this.brokeredProcess.exitCode === null && this.brokeredProcess.signalCode === null) {
+        return {
+          executionSettled: false,
+          error: "Claude SDK brokered process did not confirm exit after SIGTERM."
+        };
+      }
+    }
+    return { executionSettled: true };
+  }
+
+  private teardown(reason: string): void {
     this.closed = true;
+    if (this.tornDown) return;
+    this.tornDown = true;
     this.inputQueue.close();
     for (const [id, pending] of [...this.pendingPermissions.entries()]) {
       this.pendingPermissions.delete(id);
-      pending.resolve({ behavior: "deny", message: "Session stopped.", interrupt: true });
+      pending.resolve({ behavior: "deny", message: reason, interrupt: true });
     }
     this.abortController.abort();
     this.queryHandle?.close();
-    this.brokeredProcess?.kill("SIGTERM");
+    if (
+      this.brokeredProcess &&
+      this.brokeredProcess.exitCode === null &&
+      this.brokeredProcess.signalCode === null
+    ) {
+      this.brokeredProcess.kill("SIGTERM");
+    }
   }
 
   private handleCanUseTool(
@@ -605,11 +631,25 @@ export class ClaudeSdkSession {
         this.callbacks.onStderr(message);
       }
     } finally {
-      this.closed = true;
-      this.callbacks.onExit(
-        this.brokeredProcess?.exitCode ?? undefined,
-        this.brokeredProcess?.signalCode ?? undefined
-      );
+      this.teardown("Claude SDK stream ended.");
+      if (this.brokeredProcess) {
+        if (typeof this.brokeredProcess.stopConfirmed === "function") {
+          const stopRes = await this.brokeredProcess.stopConfirmed();
+          if (stopRes.executionSettled) {
+            this.callbacks.onExit(
+              this.brokeredProcess.exitCode ?? undefined,
+              this.brokeredProcess.signalCode ?? undefined
+            );
+          }
+        } else {
+          this.callbacks.onExit(
+            this.brokeredProcess.exitCode ?? undefined,
+            this.brokeredProcess.signalCode ?? undefined
+          );
+        }
+      } else {
+        this.callbacks.onExit(undefined, undefined);
+      }
     }
   }
 
@@ -731,5 +771,43 @@ export class ClaudeSdkSession {
     }
 
     return actions;
+  }
+}
+
+async function runConfirmedClaudeProcessStop(
+  spawnReady: Promise<string>,
+  processClient: PluginServiceContext["process"],
+  signal: NodeJS.Signals,
+  onConfirmedExit: (exitCode: number | null, signalCode: NodeJS.Signals | null) => void
+): Promise<{ executionSettled: boolean; error?: string }> {
+  let pid: string;
+  try {
+    pid = await spawnReady;
+  } catch {
+    // Process never spawned; no external execution remains.
+    onConfirmedExit(1, null);
+    return { executionSettled: true };
+  }
+  if (!pid) {
+    onConfirmedExit(null, null);
+    return { executionSettled: true };
+  }
+  try {
+    const snap = await processClient.stop(pid);
+    if (snap.executionSettled === true) {
+      const code = typeof snap.exitCode === "number" ? snap.exitCode : null;
+      const sig = typeof snap.signal === "string" ? (snap.signal as NodeJS.Signals) : signal;
+      onConfirmedExit(code, sig);
+      return { executionSettled: true };
+    }
+    return {
+      executionSettled: false,
+      error: `Claude SDK process ${pid} stop did not confirm execution settlement (state=${snap.state}).`
+    };
+  } catch (err) {
+    return {
+      executionSettled: false,
+      error: err instanceof Error ? err.message : String(err)
+    };
   }
 }
