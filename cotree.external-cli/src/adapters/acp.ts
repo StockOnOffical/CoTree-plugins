@@ -179,7 +179,7 @@ export class UniversalAcpSession {
           clientInfo: { name: PLUGIN_ID, version: PLUGIN_VERSION },
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }
         },
-        { timeoutMs: 25_000, signal: callContext.signal }
+        { timeoutMs: 45_000, signal: callContext.signal }
       )
     );
     this.protocolVersion = initRes && ("info" in initRes || initRes.protocolVersion === 2) ? 2 : 1;
@@ -192,7 +192,7 @@ export class UniversalAcpSession {
             callContext.process,
             "session/fork",
             { sessionId: options.forkFromSessionId, cwd: this.config.resolvedCwd },
-            { timeoutMs: 25_000, signal: callContext.signal }
+            { timeoutMs: 45_000, signal: callContext.signal }
           )
         );
       } catch {
@@ -208,7 +208,7 @@ export class UniversalAcpSession {
             callContext.process,
             resumeMethod,
             { sessionId: options.resumeSessionId, cwd: this.config.resolvedCwd, mcpServers: [] },
-            { timeoutMs: 30_000, signal: callContext.signal }
+            { timeoutMs: 60_000, signal: callContext.signal }
           )
         );
       } catch {
@@ -219,7 +219,7 @@ export class UniversalAcpSession {
               callContext.process,
               "session/load",
               { sessionId: options.resumeSessionId, cwd: this.config.resolvedCwd, mcpServers: [] },
-              { timeoutMs: 30_000, signal: callContext.signal }
+              { timeoutMs: 60_000, signal: callContext.signal }
             )
           );
         } else {
@@ -234,7 +234,7 @@ export class UniversalAcpSession {
           callContext.process,
           "session/new",
           { cwd: this.config.resolvedCwd, mcpServers: [] },
-          { timeoutMs: 25_000, signal: callContext.signal }
+          { timeoutMs: 60_000, signal: callContext.signal }
         )
       );
     }
@@ -331,13 +331,13 @@ export class UniversalAcpSession {
         callContext.process,
         "session/set_config_option",
         { sessionId: this.acpSessionId, configId: "model", value: model },
-        { timeoutMs: 10_000, signal: callContext.signal }
+        { timeoutMs: 25_000, signal: callContext.signal }
       ).catch(async () => {
         await this.sendRpc(
           callContext.process,
           "session/set_model",
           { sessionId: this.acpSessionId, modelId: model },
-          { timeoutMs: 10_000, signal: callContext.signal }
+          { timeoutMs: 25_000, signal: callContext.signal }
         );
       });
       return;
@@ -346,7 +346,7 @@ export class UniversalAcpSession {
       callContext.process,
       "session/set_model",
       { sessionId: this.acpSessionId, modelId: model },
-      { timeoutMs: 10_000, signal: callContext.signal }
+      { timeoutMs: 25_000, signal: callContext.signal }
     );
   }
 
@@ -356,7 +356,7 @@ export class UniversalAcpSession {
       callContext.process,
       "session/set_mode",
       { sessionId: this.acpSessionId, modeId },
-      { timeoutMs: 10_000, signal: callContext.signal }
+      { timeoutMs: 25_000, signal: callContext.signal }
     ).catch(() => undefined);
   }
 
@@ -367,7 +367,7 @@ export class UniversalAcpSession {
         callContext.process,
         "session/set_config_option",
         { sessionId: this.acpSessionId, configId: "reasoning_effort", value: effort },
-        { timeoutMs: 10_000, signal: callContext.signal }
+        { timeoutMs: 25_000, signal: callContext.signal }
       );
       return true;
     } catch {
@@ -376,7 +376,7 @@ export class UniversalAcpSession {
           callContext.process,
           "session/set_config_option",
           { sessionId: this.acpSessionId, configId: "effort", value: effort },
-          { timeoutMs: 10_000, signal: callContext.signal }
+          { timeoutMs: 25_000, signal: callContext.signal }
         );
         return true;
       } catch {
@@ -389,7 +389,7 @@ export class UniversalAcpSession {
     try {
       const raw = asRecord(
         await this.sendRpc(callContext.process, "session/list", { cwd: this.config.resolvedCwd }, {
-          timeoutMs: 10_000,
+          timeoutMs: 25_000,
           signal: callContext.signal
         })
       );
@@ -861,27 +861,50 @@ export class UniversalAcpSession {
         const id = asString(update.toolCallId) ?? randomUUID().slice(0, 8);
         const title = asString(update.title) ?? asString(update.kind) ?? "tool";
         const toolKind = asString(update.kind);
+        const rawInput = asRecord(update.rawInput);
         if (toolKind === "execute") {
-          return [{ kind: "command_started", blockKey: `acp:${id}`, command: title }];
+          const cmd = asString(rawInput?.command) ?? asString(rawInput?.cmd) ?? title;
+          const cwd = asString(rawInput?.cwd);
+          return [{ kind: "command_started", blockKey: `acp:${id}`, command: cmd, ...(cwd ? { cwd } : {}) }];
         }
-        return [{ kind: "tool_started", blockKey: `acp:${id}`, toolName: title, ...(asRecord(update.rawInput) ? { parameters: asRecord(update.rawInput) } : {}) }];
+        return [{ kind: "tool_started", blockKey: `acp:${id}`, toolName: title, ...(rawInput ? { parameters: rawInput } : {}) }];
       }
       case "tool_call_update": {
         const id = asString(update.toolCallId) ?? "tool";
         const status = asString(update.status);
         const title = asString(update.title);
-        const content = Array.isArray(update.content)
-          ? update.content
-              .map((c) => asString(asRecord(asRecord(c)?.content)?.text) ?? asString(asRecord(c)?.text) ?? "")
-              .filter(Boolean)
-              .join("\n")
-          : asString(update.rawOutput);
+        const rawInput = asRecord(update.rawInput);
+        let content = "";
+        if (Array.isArray(update.content)) {
+          content = update.content
+            .map((c) => {
+              const rec = asRecord(c);
+              if (asString(rec?.type) === "diff") {
+                const p = asString(rec?.path) ?? "";
+                const oldT = typeof rec?.oldText === "string" ? rec.oldText : "";
+                const newT = typeof rec?.newText === "string" ? rec.newText : "";
+                return [p ? `--- ${p}` : "", oldT ? `- ${oldT}` : "", newT ? `+ ${newT}` : ""].filter(Boolean).join("\n");
+              }
+              return asString(asRecord(rec?.content)?.text) ?? asString(rec?.text) ?? "";
+            })
+            .filter(Boolean)
+            .join("\n");
+        } else if (typeof update.rawOutput === "string") {
+          content = update.rawOutput;
+        } else if (update.rawOutput && typeof update.rawOutput === "object") {
+          try {
+            content = JSON.stringify(update.rawOutput, null, 2);
+          } catch {
+            content = String(update.rawOutput);
+          }
+        }
         if (status === "completed" || status === "failed") {
           return [{
             kind: "tool_completed",
             blockKey: `acp:${id}`,
             ...(title ? { toolName: title } : {}),
-            ...(content ? { output: truncateText(stripAnsi(content), 24_000) } : {}),
+            ...(rawInput ? { parameters: rawInput } : {}),
+            ...(content ? { output: truncateText(stripAnsi(content), 48_000) } : {}),
             status: status === "failed" ? "failed" : "completed"
           }];
         }

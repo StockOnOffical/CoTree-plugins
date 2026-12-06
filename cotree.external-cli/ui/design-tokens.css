@@ -10,24 +10,25 @@
   --ext-font-sans: "Microsoft YaHei UI", "PingFang SC", "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --ext-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
-  /* Surface ladder (cool neutral — matches CoTree Desktop + t3code) */
-  --ext-bg-sidebar: #f3f4f8;
-  --ext-bg-canvas: #fbfcfe;
+  /* Surface ladder — aligned with CoTree Desktop Focus theme (crisp unified background & header) */
+  --ext-bg-sidebar: #fafafa;
+  --ext-bg-canvas: var(--cotree-bg-primary, #ffffff);
+  --ext-bg-header: var(--cotree-bg-primary, #ffffff);
   --ext-bg-card: #ffffff;
   --ext-bg-elevated: #ffffff;
-  --ext-bg-subtle: #f1f3f8;
-  --ext-bg-inset: #eef0f6;
-  --ext-bg-hover: rgba(15, 23, 42, 0.048);
+  --ext-bg-subtle: var(--cotree-bg-secondary, #f7f8fa);
+  --ext-bg-inset: #f2f4f7;
+  --ext-bg-hover: rgba(15, 23, 42, 0.045);
   --ext-bg-active: rgba(97, 85, 217, 0.095);
-  --ext-bg-user-bubble: #eff1f7;
+  --ext-bg-user-bubble: #f2f4f8;
   --ext-bg-steer-bubble: #f3f0fe;
-  --ext-bg-code: #f5f6fa;
-  --ext-bg-code-bar: #ecedf4;
+  --ext-bg-code: #f7f8fa;
+  --ext-bg-code-bar: #eff1f5;
   --ext-bg-scrim: rgba(15, 23, 42, 0.36);
 
   /* Hairline strokes */
-  --ext-border: rgba(15, 23, 42, 0.095);
-  --ext-border-subtle: rgba(15, 23, 42, 0.06);
+  --ext-border: rgba(15, 23, 42, 0.09);
+  --ext-border-subtle: rgba(15, 23, 42, 0.065);
   --ext-border-strong: rgba(15, 23, 42, 0.16);
 
   /* Text ladder */
@@ -105,21 +106,34 @@
   --ext-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+:root[data-theme-name="nous"] {
+  --ext-bg-canvas: #f7f8fb;
+  --ext-bg-header: #f7f8fb;
+  --ext-bg-sidebar: #f3f4f7;
+}
+
+:root[data-theme="dark"][data-theme-name="nous"] {
+  --ext-bg-canvas: #15171e;
+  --ext-bg-header: #15171e;
+  --ext-bg-sidebar: #101218;
+}
+
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --ext-bg-sidebar: #111319;
-  --ext-bg-canvas: #161820;
-  --ext-bg-card: #1c1f28;
-  --ext-bg-elevated: #222530;
-  --ext-bg-subtle: #1e212b;
-  --ext-bg-inset: #191c24;
+  --ext-bg-sidebar: #1e1f22;
+  --ext-bg-canvas: #1b1c1f;
+  --ext-bg-header: #1b1c1f;
+  --ext-bg-card: #222328;
+  --ext-bg-elevated: #282930;
+  --ext-bg-subtle: #23242a;
+  --ext-bg-inset: #1f2026;
   --ext-bg-hover: rgba(255, 255, 255, 0.058);
   --ext-bg-active: rgba(137, 125, 245, 0.16);
-  --ext-bg-user-bubble: #232734;
-  --ext-bg-steer-bubble: #27223a;
-  --ext-bg-code: #14171f;
-  --ext-bg-code-bar: #1b1f2a;
+  --ext-bg-user-bubble: #262830;
+  --ext-bg-steer-bubble: #29243b;
+  --ext-bg-code: #1f2026;
+  --ext-bg-code-bar: #262830;
   --ext-bg-scrim: rgba(4, 6, 10, 0.64);
 
   --ext-border: rgba(255, 255, 255, 0.092);

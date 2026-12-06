@@ -380,6 +380,9 @@ function formatCliOperationError(engine: CliEngine, rawMessage: string): string 
   if (timeoutMatch) {
     return `${ENGINE_CAPABILITIES[engine].displayName} RPC '${timeoutMatch[1]}' 响应超时（${timeoutMatch[2]}ms），请重试。`;
   }
+  if (/TLS handshake timeout|i\/o timeout|context deadline exceeded|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|ECONNRESET/i.test(clean)) {
+    return `${ENGINE_CAPABILITIES[engine].displayName} 上游网络/TLS 连接超时（请检查网络或代理设置后重试/续聊）：${clean}`;
+  }
   return clean || `${ENGINE_CAPABILITIES[engine].displayName} 操作失败。`;
 }
 
@@ -479,6 +482,7 @@ let cachedEngineSnapshot: Record<string, Record<string, unknown>> = {};
 let cachedEngineProbedAt = 0;
 let cachedEngineHydratedFromDisk = false;
 let inFlightEngineProbe: Promise<Record<string, unknown>> | undefined;
+const inFlightTargetEngineProbes = new Map<string, Promise<Record<string, unknown>>>();
 
 const checkpointRevisions = new Map<string, number>();
 const quarantinedCorruptSessions = new Set<string>();
@@ -2312,7 +2316,13 @@ function extractOwnerSessionIdFromColdPageKey(pageKey: string): string | undefin
  * parse strictly without error, and guards every delete against both `index` and owner session
  * revisions (protected against ABA by ControlStore's O(1) monotonic epoch).
  */
-async function reconcileLegacyOrphanPagesOnStartup(ctx: PluginServiceContext): Promise<void> {
+async function reconcileLegacyOrphanPagesOnStartup(
+  ctx: PluginServiceContext,
+  preloaded?: {
+    indexEntry?: { value: unknown; revision: number } | null;
+    sessionEntries?: Map<string, { value: unknown; revision: number } | null>;
+  }
+): Promise<void> {
   const cp = ctx.checkpoints;
   if (!cp || typeof cp.list !== "function") return;
   try {
@@ -2322,7 +2332,8 @@ async function reconcileLegacyOrphanPagesOnStartup(ctx: PluginServiceContext): P
     );
     if (coldKeys.length === 0) return;
 
-    const indexEntry = await cp.get(CHECKPOINT_INDEX_KEY);
+    const indexEntry =
+      preloaded && preloaded.indexEntry !== undefined ? preloaded.indexEntry : await cp.get(CHECKPOINT_INDEX_KEY);
     if (!indexEntry || !indexEntry.value || typeof indexEntry.value !== "object" || Array.isArray(indexEntry.value)) {
       return;
     }
@@ -2343,10 +2354,24 @@ async function reconcileLegacyOrphanPagesOnStartup(ctx: PluginServiceContext): P
       sessionKeys.add(`${CHECKPOINT_SESSION_PREFIX}${id}`);
     }
 
+    const preloadedSessions = preloaded?.sessionEntries;
+    const missingKeys = [...sessionKeys].filter((key) => !preloadedSessions?.has(key));
+    const fetchedEntries = new Map<string, { value: unknown; revision: number } | null>();
+    const FETCH_BATCH = 8;
+    for (let i = 0; i < missingKeys.length; i += FETCH_BATCH) {
+      const slice = missingKeys.slice(i, i + FETCH_BATCH);
+      const batch = await Promise.all(slice.map((key) => cp.get(key)));
+      slice.forEach((key, idx) => {
+        fetchedEntries.set(key, batch[idx] ?? null);
+      });
+    }
+
     const reachableRefs = new Set<string>();
     const sessionRevisions = new Map<string, number>();
     for (const sessionKey of sessionKeys) {
-      const entry = await cp.get(sessionKey);
+      const entry = preloadedSessions?.has(sessionKey)
+        ? preloadedSessions.get(sessionKey)
+        : fetchedEntries.get(sessionKey);
       const ownerId = sessionKey.slice(CHECKPOINT_SESSION_PREFIX.length);
       if (!entry) {
         if (indexedIds.has(ownerId)) {
@@ -4106,7 +4131,10 @@ function applyParsedAction(session: SessionRecord, action: ParsedProtocolAction)
       }
 
       if (action.status === "failed") {
-        session.lastError = stripAnsi(action.errorMessage ?? "External CLI turn failed.");
+        session.lastError = formatCliOperationError(
+          session.engine,
+          action.errorMessage ?? "External CLI turn failed."
+        );
         if (!isTerminalCliStatus(session.status)) {
           session.status = session.mode === "interactive" ? "idle" : "failed";
         }
@@ -4656,7 +4684,8 @@ async function launchEngineProcess(
         session.executionWorkspace,
         session.cwdRelative,
         session.extraArgs,
-        callContext.process
+        callContext.process,
+        session.customEnv
       );
       acquiredCodexHost = host;
       await host.ensureReady(callContext);
@@ -4790,7 +4819,8 @@ async function launchEngineProcess(
           ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
           ...(options.resumeSessionAt ? { resumeSessionAt: options.resumeSessionAt } : {}),
           ...(options.forkSession ? { forkSession: true } : {}),
-          extraArgs: session.extraArgs
+          extraArgs: session.extraArgs,
+          ...(session.customEnv ? { customEnv: session.customEnv } : {})
         }
       );
 
@@ -5061,7 +5091,7 @@ async function launchEngineProcess(
     const spawned = await callContext.process.spawn(session.engine, args, {
       requestKey: `cli-${session.cliSessionId}-${randomUUID().slice(0, 8)}`,
       cwd: { kind: "workspace-directory", path: session.cwdRelative },
-      env: { ...NO_COLOR_ENV },
+      env: { ...NO_COLOR_ENV, ...(session.customEnv ?? {}) },
       maxOutputBytes: ROLLING_LOG_WINDOW_BYTES,
       outputPolicy: "rolling"
     });
@@ -5366,7 +5396,7 @@ async function probeCodexModels(callContext: PluginServiceContext): Promise<CliM
     let cursor: { stdoutOffset: number; stderrOffset: number } | undefined;
     let buf = "";
     let sentList = false;
-    const deadline = Date.now() + 6_000;
+    const deadline = Date.now() + 12_000;
     while (Date.now() < deadline && !callContext.signal.aborted) {
       const remaining = Math.max(150, Math.min(800, deadline - Date.now()));
       const chunk = await callContext.process.read(probe.processId, {
@@ -5515,7 +5545,7 @@ async function discoverEngineModelCatalog(
   } else if (engine === "antigravity") {
     try {
       const result = await callContext.process.execute("antigravity", ["models"], {
-        timeoutMs: 10_000,
+        timeoutMs: 20_000,
         maxOutputBytes: 262_144
       });
       const liveModels = result.exitCode === 0 ? parseAntigravityModelsOutput(result.stdout) : [];
@@ -5541,7 +5571,7 @@ async function discoverEngineModelCatalog(
   } else if (engine === "opencode") {
     try {
       const result = await callContext.process.execute("opencode", ["models"], {
-        timeoutMs: 12_000,
+        timeoutMs: 20_000,
         maxOutputBytes: 524_288
       });
       const liveModels = result.exitCode === 0 ? parseOpencodeModelsOutput(result.stdout) : [];
@@ -5627,7 +5657,7 @@ async function probeEngineAuthStatus(
       const res = await callContext.process.execute(executableId, args, {
         cwd: { kind: "workspace-directory", path: "." },
         env: { ...NO_COLOR_ENV },
-        timeoutMs: 4_000,
+        timeoutMs: 8_000,
         maxOutputBytes: 16_384
       });
       return {
@@ -5782,7 +5812,7 @@ async function probeEngineVersion(
     const res = await callContext.process.execute(executableId, ["--version"], {
       cwd: { kind: "workspace-directory", path: "." },
       env: { ...NO_COLOR_ENV },
-      timeoutMs: 4_000,
+      timeoutMs: 8_000,
       maxOutputBytes: 16_384
     });
     const combined = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
@@ -5938,19 +5968,38 @@ async function inspectEngines(
   const hasFullCache = ALL_CLI_ENGINES.every((e) => Boolean(cachedEngineSnapshot[e]));
   const isStale = cachedEngineHydratedFromDisk || now - cachedEngineProbedAt > MODEL_CATALOG_TTL_MS;
 
-  if (options.allowStale && !options.refreshModels && !options.targetEngine && hasFullCache) {
-    // Patch live preferences before returning cached snapshot in 0ms.
+  const patchLivePreferences = (snapshot: Record<string, Record<string, unknown>>) => {
     for (const engine of ALL_CLI_ENGINES) {
-      const entry = cachedEngineSnapshot[engine];
+      const entry = snapshot[engine];
       if (entry) {
         if (enginePreferences[engine]) entry.preference = enginePreferences[engine];
         else delete entry.preference;
       }
     }
-    if (isStale) {
+    return snapshot;
+  };
+
+  // Serve fresh in-memory probes immediately (unless refreshModels=true) so concurrent
+  // sub-agents calling `inspect` do not stampede into spawning dozens of duplicate CLI probes.
+  if (!options.refreshModels && !options.targetEngine && hasFullCache && (!isStale || options.allowStale)) {
+    patchLivePreferences(cachedEngineSnapshot);
+    if (isStale && options.allowStale) {
       scheduleBackgroundEngineProbe(callContext, false);
     }
     return cachedEngineSnapshot;
+  }
+
+  // Also reuse a fresh targetEngine entry when includeModels is requested without refreshModels.
+  if (
+    !options.refreshModels &&
+    options.targetEngine &&
+    !isStale &&
+    cachedEngineSnapshot[options.targetEngine]
+  ) {
+    const targetEntry = cachedEngineSnapshot[options.targetEngine]!;
+    if (enginePreferences[options.targetEngine]) targetEntry.preference = enginePreferences[options.targetEngine];
+    else delete targetEntry.preference;
+    return { [options.targetEngine]: targetEntry };
   }
 
   // On cold view open (allowStale && no cache yet), inspect binary availability fast (~15ms)
@@ -5993,6 +6042,35 @@ async function inspectEngines(
     cachedEngineHydratedFromDisk = true; // Trigger live model catalog refresh in background.
     scheduleBackgroundEngineProbe(callContext, false);
     return cachedEngineSnapshot;
+  }
+
+  // Coalesce concurrent live probes so parallel callers share one probe execution.
+  if (!options.targetEngine && options.includeModels !== false) {
+    if (inFlightEngineProbe && !options.refreshModels) {
+      return inFlightEngineProbe;
+    }
+    const probeCtx = lifecycleContext ?? callContext;
+    const probe = runFullEngineProbe(probeCtx, options).finally(() => {
+      if (inFlightEngineProbe === probe) {
+        inFlightEngineProbe = undefined;
+      }
+    });
+    inFlightEngineProbe = probe;
+    return probe;
+  }
+
+  if (options.targetEngine) {
+    const dedupKey = `${options.targetEngine}:${options.includeModels !== false ? "m" : "n"}:${options.refreshModels === true ? "r" : "c"}`;
+    const existing = inFlightTargetEngineProbes.get(dedupKey);
+    if (existing) return existing;
+    const probeCtx = lifecycleContext ?? callContext;
+    const probe = runFullEngineProbe(probeCtx, options).finally(() => {
+      if (inFlightTargetEngineProbes.get(dedupKey) === probe) {
+        inFlightTargetEngineProbes.delete(dedupKey);
+      }
+    });
+    inFlightTargetEngineProbes.set(dedupKey, probe);
+    return probe;
   }
 
   return runFullEngineProbe(callContext, options);
@@ -8832,6 +8910,7 @@ export default defineService({
     try {
       const cp = context.checkpoints;
       if (cp) {
+        const preloadedSessions = new Map<string, { value: unknown; revision: number } | null>();
         const indexCp = await cp.get(CHECKPOINT_INDEX_KEY);
         if (indexCp) {
           checkpointRevisions.set(CHECKPOINT_INDEX_KEY, indexCp.revision);
@@ -8862,9 +8941,10 @@ export default defineService({
 
           const loaded = await Promise.all(loadIds.map((id) => cp.get(`${CHECKPOINT_SESSION_PREFIX}${id}`)));
           loaded.forEach((item, i) => {
-            if (!item) return;
             const id = loadIds[i]!;
             const sessionKey = `${CHECKPOINT_SESSION_PREFIX}${id}`;
+            preloadedSessions.set(sessionKey, item ?? null);
+            if (!item) return;
             checkpointRevisions.set(sessionKey, item.revision);
             const strict = extractStrictColdPageRefsFromRawManifest(item.value, sessionKey);
             if (!strict.ok) {
@@ -8923,7 +9003,10 @@ export default defineService({
           }
         }
 
-        await reconcileLegacyOrphanPagesOnStartup(context);
+        await reconcileLegacyOrphanPagesOnStartup(context, {
+          indexEntry: indexCp ?? null,
+          sessionEntries: preloadedSessions
+        });
       }
     } catch {
       // Starting with empty history on first run is expected.
@@ -9444,7 +9527,10 @@ export default defineService({
     observedEngineModels.clear();
     providerSlashCommands.clear();
     cachedEngineSnapshot = {};
+    cachedEngineProbedAt = 0;
     cachedEngineHydratedFromDisk = false;
+    inFlightEngineProbe = undefined;
+    inFlightTargetEngineProbes.clear();
     focusedCliSessionId = undefined;
     enginePreferences = {};
     dirtyIndex = false;

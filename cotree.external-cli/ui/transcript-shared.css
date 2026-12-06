@@ -525,6 +525,18 @@
   flex-shrink: 0;
 }
 
+.worklog-trailing-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.worklog-duration {
+  font-size: 11px;
+  color: var(--ext-text-subtle);
+}
+
 .worklog-badge {
   font-size: 11px;
   font-weight: 500;
@@ -544,7 +556,147 @@
   border-left: 2px solid var(--ext-border);
   display: flex;
   flex-direction: column;
+  gap: 7px;
+}
+
+.worklog-cmd-bar,
+.worklog-file-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--ext-border-subtle);
+  background: var(--ext-bg-code);
+}
+
+.worklog-cmd-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 0%;
+}
+
+.worklog-cmd-text {
+  font-size: 11.75px;
+  line-height: 1.5;
+  color: var(--ext-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.worklog-cmd-cwd {
+  font-size: 11px;
+  color: var(--ext-text-subtle);
+  word-break: break-all;
+}
+
+.worklog-file-link {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex: 1 1 0%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ext-accent);
+  font-size: 11.75px;
+  text-align: left;
+  cursor: pointer;
+}
+.worklog-file-link:hover {
+  text-decoration: underline;
+}
+.worklog-file-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worklog-range-badge {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--ext-bg-subtle);
+  border: 1px solid var(--ext-border-subtle);
+  color: var(--ext-text-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.worklog-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.worklog-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ext-text-subtle);
+  padding: 0 2px;
+}
+
+.worklog-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ext-text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms, color 140ms, border-color 140ms;
+}
+.worklog-copy-btn:hover {
+  background: var(--ext-bg-hover);
+  border-color: var(--ext-border-subtle);
+  color: var(--ext-text);
+}
+
+.worklog-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ext-border-subtle);
+  background: var(--ext-bg-code);
+}
+.worklog-step-item {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 11.75px;
+  line-height: 1.45;
+  color: var(--ext-text-secondary);
+}
+.worklog-step-marker {
+  flex-shrink: 0;
+  width: 12px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--ext-text-subtle);
+}
+.worklog-step-item.status-done .worklog-step-marker { color: var(--ext-ok-dot); }
+.worklog-step-item.status-in_progress .worklog-step-marker { color: var(--ext-accent); }
+.worklog-step-item.status-in_progress .worklog-step-title { color: var(--ext-text); font-weight: 500; }
+.worklog-step-item.status-failed .worklog-step-marker { color: var(--ext-err-dot); }
+
+.worklog-empty-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ext-text-subtle);
+  padding: 4px 2px;
 }
 
 .cli-pre {
@@ -559,11 +711,14 @@
   color: var(--ext-text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 300px;
+  max-height: 360px;
   overflow: auto;
 }
 .cli-pre.compact {
-  max-height: 160px;
+  max-height: 200px;
+}
+.cli-pre.worklog-output-pre {
+  max-height: 360px;
 }
 .cli-pre.reasoning-pre {
   font-family: var(--ext-font-sans);

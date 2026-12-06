@@ -1,6 +1,18 @@
-# 外部 Agent CLI 管理器 (`cotree.external-cli` v0.8.7)
+# 外部 Agent CLI 管理器 (`cotree.external-cli` v0.8.8)
 
 以非入侵 CoTree 核心的方式，通过 CoTree Plugin SDK (`manifestVersion: 4`, Service Runtime + `workspaceScope: "control"` + `outputPolicy: "rolling"` + `processEnvironmentInherit` + `session.wake`) 统一托管全部 9 个外部 Agent CLI（**Codex CLI**、**Claude Code CLI**、**Antigravity CLI (`agy`)**、**Gemini CLI**、**OpenCode**、**Qwen Code**、**Kiro CLI**、**Goose**、**自定义 ACP**）及白名单内可选本地 CLI（`aider`/`cline`/`cursor-agent`/`copilot`/`amp`/`droid`）的完整生命周期，并提供**双视图可视化控制面**（右侧 Sidecar 态势栏 + 主画布全屏 Transcript 会话详情页）。
+
+## v0.8.8 变更说明（自 v0.8.5 / v0.8.7 升级）
+
+1. **运行中插话与队列即时发送全链路修复**：
+   - 将 `ENGINE_CAPABILITIES.antigravity.midTurnSteer` 修正为 `false`（如实反映 `agy --input-format stream-json` 仅在轮次边界读取下一行 stdin 的协议事实），避免对运行中的 Antigravity 误创建假 Turn #2 并卡在 stdin 缓冲。
+   - 修复 `view.queue(action: "promote")` 在 `midTurnSteer: false` 引擎运行中反复重新入队的死循环；默认在运行中升级为 `interrupt_and_resume`（停止当前轮次并通过 `--conversation` / ACP `cancelTurn` 续聊），并在失败时自动回滚队列条目不丢消息。
+   - Sidecar 与全屏 Composer 仅在用户实际更改模型/思考深度/权限/Plan/Fast 时随 `view.steer` 携带对应字段，修复 Codex 轮内插话被误判为配置变更而触发中断的问题；同时按引擎能力展示 `插话` / `打断插话` 与 `立即发` / `打断发送`，并即时清理 Codex/Claude 轮内插话后的乐观“发送中…”占位与过期队列提示。
+2. **CLI 执行工具详情与输出完整展示**：
+   - 将 Antigravity、Codex、Claude、ACP 协议解析层的工具输出上限提升至 `48,000` 字符，保留完整输出供 `blockFullText` 与“展开完整输出”按需拉取；同时修正 ACP `execute` 命令参数与对象/diff 输出提取。
+   - 重构工具/命令折叠详情区：在折叠行显示耗时与智能摘要（`manage_task`/`update_steps`/`schedule`/`run_command`/文件路径），展开后展示带复制按钮的 `$ command` 命令栏、可点击跳转 CoTree 编辑器且带行号范围的文件路径芯片、`update_steps` 步骤清单、编辑参数 diff 视图以及带行数/复制的完整执行输出（解除 Sidecar 140px 高度压缩，并修复 `block.status` 切换完成态未重绘详情区的问题）。
+3. **视图底色与顶栏统一**：
+   - 对齐 CoTree Desktop 的 Focus（浅色 `#ffffff` / 深色 `#1b1c1f`）与 Aurora（`nous`）主题表面色，统一 Sidecar/全屏顶栏与画布背景色，与宿主右侧栏无缝衔接。
 
 ## v0.8.7 原子持久化、无损冷分页与内存加固（2026-12-05）
 
@@ -78,7 +90,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `codex` | `codex` | `codex.app-server.v2.jsonrpc` | 支持 | 支持 | 支持 | 原生 Fork / 原生 Revert | 支持 / 支持 |
 | `claude` | `claude` | `claude.agent-sdk.v1` | 支持 | 支持 | 支持 | 原生 Fork / 原生 ResumeAt | 支持 / 支持 |
-| `antigravity` | `agy` | `antigravity.stream-json.ndjson` | 支持 | `stdin_eof` 探测 + `kill` 回退 | 降级 `text` 帧 | 便携交接 / Git 检查点 | `unsupported` / `unsupported` |
+| `antigravity` | `agy` | `antigravity.stream-json.ndjson` | 不支持（自动升级打断续聊） | `stdin_eof` 探测 + `kill` 回退 | 降级 `text` 帧 | 便携交接 / Git 检查点 | `unsupported` / `unsupported` |
 | `gemini` | `gemini` | `acp.v1-v2.jsonrpc` / `stream-json` | 自动降级 `queue` | 支持 | 支持 | 便携交接 / Git 检查点 | `unsupported` / `unsupported` |
 | `opencode` | `opencode` | `acp.v1-v2.jsonrpc` / `run` | 自动降级 `queue` | 支持 | 支持 | 原生 Fork / Git 检查点 | 支持 / `unsupported` |
 | `qwen` | `qwen` | `acp.v1-v2.jsonrpc` / `stream-json` | 自动降级 `queue` | 支持 | 支持 | 便携交接 / Git 检查点 | `unsupported` / `unsupported` |

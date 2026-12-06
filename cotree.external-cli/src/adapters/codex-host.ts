@@ -118,19 +118,21 @@ export class CodexSharedHost {
   private pendingRetireCallbacks: CodexThreadCallbacks[] = [];
 
   private readonly readRetryBackoffMs: readonly number[];
+  private readonly customEnv?: Record<string, string>;
 
   constructor(
     private readonly getLifecycleContext: () => PluginServiceContext | undefined,
     hostKey: string,
     cwdRelative: string,
     extraArgs: string[],
-    options: { readRetryBackoffMs?: readonly number[] } = {}
+    options: { readRetryBackoffMs?: readonly number[]; customEnv?: Record<string, string> } = {}
   ) {
     this.hostKey = hostKey;
     this.hostGeneration = nextCodexHostGeneration++;
     this.cwdRelative = cwdRelative;
     this.extraArgs = [...extraArgs];
     this.readRetryBackoffMs = options.readRetryBackoffMs ?? TRANSIENT_READ_RETRY_BACKOFF_MS;
+    this.customEnv = options.customEnv && Object.keys(options.customEnv).length > 0 ? { ...options.customEnv } : undefined;
   }
 
   get settled(): boolean {
@@ -221,7 +223,7 @@ export class CodexSharedHost {
         spawned = await callContext.process.spawn("codex", args, {
           requestKey,
           cwd: { kind: "workspace-directory", path: this.cwdRelative },
-          env: { ...CODEX_NO_COLOR_ENV },
+          env: { ...CODEX_NO_COLOR_ENV, ...(this.customEnv ?? {}) },
           maxOutputBytes: CODEX_ROLLING_WINDOW_BYTES,
           outputPolicy: "rolling"
         });
@@ -275,7 +277,7 @@ export class CodexSharedHost {
               optOutNotificationMethods: ["turn/diff/updated"]
             }
           },
-          { timeoutMs: 25_000, signal: callContext.signal }
+          { timeoutMs: 45_000, signal: callContext.signal }
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -397,7 +399,7 @@ export class CodexSharedHost {
       rawResult = await this.resumeThreadWithRecovery(callContext, input.resumeSessionId, baseParams);
     } else {
       rawResult = await this.sendRpc(callContext.process, "thread/start", baseParams, {
-        timeoutMs: 45_000,
+        timeoutMs: 60_000,
         signal: callContext.signal
       });
     }
@@ -425,7 +427,7 @@ export class CodexSharedHost {
     const attemptResume = async (withExcludeTurns: boolean): Promise<unknown> => {
       const params = withExcludeTurns ? { ...baseParams, excludeTurns: true } : baseParams;
       return this.sendRpc(callContext.process, "thread/resume", params, {
-        timeoutMs: 45_000,
+        timeoutMs: 60_000,
         signal: callContext.signal
       });
     };
@@ -511,7 +513,7 @@ export class CodexSharedHost {
 
     const res = asObject(
       await this.sendRpc(callContext.process, "turn/start", params, {
-        timeoutMs: 30_000,
+        timeoutMs: 60_000,
         signal: callContext.signal
       })
     );
@@ -550,6 +552,8 @@ export class CodexSharedHost {
           expectedTurnId: input.expectedTurnId,
           input: inputItems
         },
+        // Keep mid-turn steer RPC bounded below 30s caller budgets so `strategy: "auto"`
+        // fallback to `turn/start` finishes safely when a legacy server drops `turn/steer`.
         { timeoutMs: 15_000, signal: callContext.signal }
       )
     );
@@ -559,7 +563,7 @@ export class CodexSharedHost {
   async interruptTurn(callContext: PluginServiceContext, threadId: string, turnId: string): Promise<void> {
     await this.ensureReady(callContext);
     await this.sendRpc(callContext.process, "turn/interrupt", { threadId, turnId }, {
-      timeoutMs: 15_000,
+      timeoutMs: 30_000,
       signal: callContext.signal
     });
   }
@@ -1084,9 +1088,19 @@ export class CodexSharedHostPool {
 
   constructor(private readonly getLifecycleContext: () => PluginServiceContext | undefined) {}
 
-  private makeKey(executionWorkspace: string, cwdRelative: string, extraArgs: string[]): string {
+  private makeKey(
+    executionWorkspace: string,
+    cwdRelative: string,
+    extraArgs: string[],
+    customEnv?: Record<string, string>
+  ): string {
     const ws = process.platform === "win32" ? executionWorkspace.toLowerCase() : executionWorkspace;
-    return JSON.stringify([ws, cwdRelative, extraArgs]);
+    const envEntries = customEnv
+      ? Object.entries(customEnv).sort(([a], [b]) => a.localeCompare(b))
+      : [];
+    return envEntries.length > 0
+      ? JSON.stringify([ws, cwdRelative, extraArgs, envEntries])
+      : JSON.stringify([ws, cwdRelative, extraArgs]);
   }
 
   private pruneSettledHosts(): void {
@@ -1097,9 +1111,14 @@ export class CodexSharedHostPool {
     }
   }
 
-  getOrCreate(executionWorkspace: string, cwdRelative: string, extraArgs: string[]): CodexSharedHost {
+  getOrCreate(
+    executionWorkspace: string,
+    cwdRelative: string,
+    extraArgs: string[],
+    customEnv?: Record<string, string>
+  ): CodexSharedHost {
     this.pruneSettledHosts();
-    const key = this.makeKey(executionWorkspace, cwdRelative, extraArgs);
+    const key = this.makeKey(executionWorkspace, cwdRelative, extraArgs, customEnv);
     const existing = this.hosts.get(key);
     if (existing) {
       if (existing.isSpawnUnconfirmed) {
@@ -1124,7 +1143,13 @@ export class CodexSharedHostPool {
         );
       }
     }
-    const host = new CodexSharedHost(this.getLifecycleContext, key, cwdRelative, extraArgs);
+    const host = new CodexSharedHost(
+      this.getLifecycleContext,
+      key,
+      cwdRelative,
+      extraArgs,
+      customEnv ? { customEnv } : undefined
+    );
     this.hosts.set(key, host);
     return host;
   }
@@ -1141,13 +1166,14 @@ export class CodexSharedHostPool {
     executionWorkspace: string,
     cwdRelative: string,
     extraArgs: string[],
-    processClient?: PluginServiceContext["process"]
+    processClient?: PluginServiceContext["process"],
+    customEnv?: Record<string, string>
   ): Promise<CodexSharedHost> {
     if (processClient) {
-      const key = this.makeKey(executionWorkspace, cwdRelative, extraArgs);
+      const key = this.makeKey(executionWorkspace, cwdRelative, extraArgs, customEnv);
       await this.reconcileUnconfirmedForKey(key, processClient);
     }
-    return this.getOrCreate(executionWorkspace, cwdRelative, extraArgs);
+    return this.getOrCreate(executionWorkspace, cwdRelative, extraArgs, customEnv);
   }
 
   private async reconcileSingleHost(

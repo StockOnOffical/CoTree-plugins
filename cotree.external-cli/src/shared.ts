@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "cotree.external-cli";
-export const PLUGIN_VERSION = "0.8.7";
+export const PLUGIN_VERSION = "0.8.8";
 export const SERVICE_ID = "cli-runner";
 
 export type CliEngine =
@@ -1342,8 +1342,95 @@ export function estimateModelContextWindow(engine: CliEngine, model?: string): {
   return { contextWindow: 200_000 };
 }
 
-export const TRANSIENT_READ_RETRY_BACKOFF_MS: readonly number[] = [300, 900, 2_000];
+export const TRANSIENT_READ_RETRY_BACKOFF_MS: readonly number[] = [300, 900, 2_000, 4_000, 8_000];
 export const SILENCE_INDICATOR_THRESHOLD_MS = 120_000;
+
+export const VIEW_SERVICE_TIMEOUT_MS = {
+  fast: 45_000,
+  standard: 60_000,
+  probe: 90_000,
+  lifecycle: 120_000
+} as const;
+
+export function resolveViewServiceTimeoutMs(method: string, input?: Record<string, unknown>): number {
+  switch (method) {
+    case "view.start":
+    case "view.steer":
+    case "view.fork":
+    case "view.handoff":
+    case "view.undoTurn":
+    case "view.importNative":
+      return VIEW_SERVICE_TIMEOUT_MS.lifecycle;
+    case "view.models":
+    case "view.compact":
+    case "view.stop":
+    case "view.listNativeSessions":
+      return VIEW_SERVICE_TIMEOUT_MS.probe;
+    case "view.inspect":
+    case "view.transcript":
+      return input?.refreshModels === true ? VIEW_SERVICE_TIMEOUT_MS.probe : VIEW_SERVICE_TIMEOUT_MS.standard;
+    case "view.focus":
+    case "view.setPreference":
+    case "view.listFiles":
+      return VIEW_SERVICE_TIMEOUT_MS.fast;
+    default:
+      return VIEW_SERVICE_TIMEOUT_MS.standard;
+  }
+}
+
+/**
+ * Merge a complete `CliRailSessionSummary` snapshot pushed via `rail.updated` or `session.status`
+ * into an existing `CliSessionSummary` without retaining stale cleared optional fields
+ * (especially `lastError`, `activeTurnId`, `endedAt`, `exitCode`, `signal`) omitted on the wire.
+ */
+export function mergeRailSessionSummary(
+  prev: CliSessionSummary | undefined,
+  rail: CliRailSessionSummary,
+  options: { preserveLastAssistantText?: boolean } = {}
+): CliSessionSummary {
+  const base: Partial<CliSessionSummary> = prev ? { ...prev } : {};
+  delete base.lastError;
+  delete base.activeTurnId;
+  delete base.endedAt;
+  delete base.exitCode;
+  delete base.signal;
+  delete base.forkedFromSessionId;
+  delete base.handoffFromEngine;
+  delete base.historyTruncation;
+  const lastAssistantText = options.preserveLastAssistantText
+    ? rail.lastAssistantPreview || prev?.lastAssistantText || ""
+    : rail.lastAssistantPreview;
+  return {
+    ...(base as CliSessionSummary),
+    ...rail,
+    lastAssistantText
+  };
+}
+
+export type SessionErrorNoticeDecision =
+  | { kind: "show"; message: string; nextTrackedError: string }
+  | { kind: "clear"; nextTrackedError: undefined }
+  | { kind: "keep"; nextTrackedError: string | undefined };
+
+/**
+ * Decide whether an updated `summary.lastError` should display, clear, or leave untouched
+ * the view's notice banner without wiping an unrelated transient action notice.
+ */
+export function resolveSessionErrorNoticeDecision(
+  nextError: string | undefined,
+  currentTrackedError: string | undefined,
+  currentNoticeText: string,
+  currentNoticeIsError: boolean
+): SessionErrorNoticeDecision {
+  const normalized = typeof nextError === "string" && nextError.length > 0 ? nextError : undefined;
+  if (normalized) {
+    return { kind: "show", message: normalized, nextTrackedError: normalized };
+  }
+  if (currentTrackedError !== undefined && currentNoticeIsError && currentNoticeText === currentTrackedError) {
+    return { kind: "clear", nextTrackedError: undefined };
+  }
+  return { kind: "keep", nextTrackedError: undefined };
+}
 
 export function isFatalProcessReadError(error: unknown): boolean {
   if (error && typeof error === "object" && "name" in error && (error as { name?: unknown }).name === "AbortError") {

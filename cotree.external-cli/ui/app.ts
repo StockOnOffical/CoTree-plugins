@@ -12,6 +12,9 @@ import {
   formatWorkspaceLabel,
   isAgentOwnedSession,
   isTerminalCliStatus,
+  mergeRailSessionSummary,
+  resolveSessionErrorNoticeDecision,
+  resolveViewServiceTimeoutMs,
   selectApplicableDeltas,
   type CliEngine,
   type CliEnginePreference,
@@ -116,7 +119,22 @@ type CardHandle = {
 };
 
 const CACHE_TTL_MS = 5 * 60_000;
-const view = createPluginViewClient();
+const rawView = createPluginViewClient();
+const view = {
+  ...rawView,
+  services: {
+    ...rawView.services,
+    call: ((serviceId, method, input, options) => {
+      const record = input && typeof input === "object" && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : undefined;
+      return rawView.services.call(serviceId, method, input, {
+        timeoutMs: resolveViewServiceTimeoutMs(method, record),
+        ...options
+      });
+    }) as typeof rawView.services.call
+  }
+};
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let sessions: CliSessionSummary[] = [];
@@ -147,6 +165,7 @@ let armedCardDeleteId: string | undefined;
 let armedCardDeleteTimer: number | undefined;
 let detailDeleteArmed = false;
 let detailDeleteTimer: number | undefined;
+let detailTrackedSessionError: string | undefined;
 
 const detailCache = new Map<string, CachedDetailEntry>();
 const detailDrafts = new Map<string, string>();
@@ -249,6 +268,28 @@ function setDetailNotice(message: string, isError = false): void {
   if (!node) return;
   node.textContent = message;
   node.dataset.error = String(isError);
+  if (!isError || message !== detailTrackedSessionError) {
+    detailTrackedSessionError = undefined;
+  }
+}
+
+function syncDetailErrorNotice(nextError: string | undefined): void {
+  const node = el("detail-notice");
+  const decision = resolveSessionErrorNoticeDecision(
+    nextError,
+    detailTrackedSessionError,
+    node?.textContent ?? "",
+    node?.dataset.error === "true"
+  );
+  detailTrackedSessionError = decision.nextTrackedError;
+  if (decision.kind === "show") {
+    if (node) {
+      node.textContent = decision.message;
+      node.dataset.error = "true";
+    }
+  } else if (decision.kind === "clear") {
+    setDetailNotice("");
+  }
 }
 
 function isLiveActive(session: CliSessionSummary): boolean {
@@ -1259,8 +1300,10 @@ function mountDetailTranscript(
   }
 
   if (transcript.summary.lastError) {
+    detailTrackedSessionError = transcript.summary.lastError;
     setDetailNotice(transcript.summary.lastError, true);
   } else {
+    detailTrackedSessionError = undefined;
     setDetailNotice("");
   }
 
@@ -1376,7 +1419,7 @@ function applyDeltasToDetail(
         syncDetailHeader(detailTranscript.summary);
         if (delta.queue.length === 0) {
           const noticeEl = el("detail-notice");
-          if (!noticeEl.classList.contains("error") && (noticeEl.textContent ?? "").includes("已加入队列")) {
+          if (noticeEl.dataset.error !== "true" && (noticeEl.textContent ?? "").includes("已加入队列")) {
             setDetailNotice("");
           }
         }
@@ -1398,14 +1441,12 @@ function applyDeltasToDetail(
         break;
       }
       case "session.status": {
-        const merged: CliSessionSummary = {
-          ...detailTranscript.summary,
-          ...delta.summary,
-          lastAssistantText: delta.summary.lastAssistantPreview || detailTranscript.summary.lastAssistantText
-        };
+        const merged = mergeRailSessionSummary(detailTranscript.summary, delta.summary, {
+          preserveLastAssistantText: true
+        });
         detailTranscript.summary = merged;
         syncDetailHeader(merged);
-        if (merged.lastError) setDetailNotice(merged.lastError, true);
+        syncDetailErrorNotice(merged.lastError);
         break;
       }
     }
@@ -1502,6 +1543,7 @@ async function openDetailSession(
           latestSeq: Math.max(detailTranscript.summary.latestSeq, res.summary.latestSeq)
         };
         syncDetailHeader(detailTranscript.summary);
+        syncDetailErrorNotice(detailTranscript.summary.lastError);
       }
       applyDeltasToDetail(targetId, res.deltas, res.latestSeq);
     } else if (res.transcript) {
@@ -1787,6 +1829,7 @@ async function reconcileActiveDetail(): Promise<void> {
         latestSeq: Math.max(detailTranscript.summary.latestSeq, res.summary.latestSeq)
       };
       syncDetailHeader(detailTranscript.summary);
+      syncDetailErrorNotice(detailTranscript.summary.lastError);
     }
     if (res.deltas.length > 0) {
       applyDeltasToDetail(targetId, res.deltas, res.latestSeq);
@@ -2248,21 +2291,17 @@ void view.services.subscribe(SERVICE_ID, (event) => {
       const rail = payload.summary as CliRailSessionSummary | undefined;
       if (!rail) return;
       const idx = sessions.findIndex((s) => s.cliSessionId === rail.cliSessionId);
-      const merged: CliSessionSummary = {
-        ...(idx >= 0 ? sessions[idx]! : ({} as CliSessionSummary)),
-        ...rail,
-        lastAssistantText: rail.lastAssistantPreview
-      };
+      const merged = mergeRailSessionSummary(idx >= 0 ? sessions[idx] : undefined, rail);
       if (idx >= 0) sessions[idx] = merged;
       else sessions.unshift(merged);
       sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       syncSessionListIncremental();
       if (detailTranscript && detailTranscript.summary.cliSessionId === merged.cliSessionId) {
-        detailTranscript.summary = {
-          ...detailTranscript.summary,
-          ...merged
-        };
+        detailTranscript.summary = mergeRailSessionSummary(detailTranscript.summary, rail, {
+          preserveLastAssistantText: true
+        });
         syncDetailHeader(detailTranscript.summary);
+        syncDetailErrorNotice(detailTranscript.summary.lastError);
       }
       break;
     }
@@ -2354,10 +2393,12 @@ void view.context
   .then((ctx) => {
     wasViewVisible = ctx.visible;
     applyPluginViewAppearance(ctx);
+    document.documentElement.dataset.themeName = ctx.theme.name;
   })
   .catch(() => undefined);
 const unsubscribeContext = view.context.subscribe((ctx) => {
   applyPluginViewAppearance(ctx);
+  document.documentElement.dataset.themeName = ctx.theme.name;
   if (ctx.visible && !wasViewVisible) {
     refreshAllSilenceBadges();
     void reconcileSidecar(false);

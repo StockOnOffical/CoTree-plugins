@@ -13,6 +13,9 @@ import {
   isAcpEngine,
   isAgentOwnedSession,
   isTerminalCliStatus,
+  mergeRailSessionSummary,
+  resolveSessionErrorNoticeDecision,
+  resolveViewServiceTimeoutMs,
   selectApplicableDeltas,
   type CliAttachmentRef,
   type CliEngine,
@@ -100,7 +103,22 @@ type RailRowHandle = {
 };
 
 const CACHE_TTL_MS = 5 * 60_000;
-const view = createPluginViewClient();
+const rawView = createPluginViewClient();
+const view = {
+  ...rawView,
+  services: {
+    ...rawView.services,
+    call: ((serviceId, method, input, options) => {
+      const record = input && typeof input === "object" && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : undefined;
+      return rawView.services.call(serviceId, method, input, {
+        timeoutMs: resolveViewServiceTimeoutMs(method, record),
+        ...options
+      });
+    }) as typeof rawView.services.call
+  }
+};
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let sessions: CliSessionSummary[] = [];
@@ -221,11 +239,35 @@ function hydrateStaticChromeIcons(): void {
 // Notices & Scroll helpers
 // ============================================================================
 
+let trackedSessionError: string | undefined;
+
 function setNotice(message: string, isError = false): void {
   const node = el("notice");
   if (!node) return;
   node.textContent = message;
   node.dataset.error = String(isError);
+  if (!isError || message !== trackedSessionError) {
+    trackedSessionError = undefined;
+  }
+}
+
+function syncSessionErrorNotice(nextError: string | undefined): void {
+  const node = el("notice");
+  const decision = resolveSessionErrorNoticeDecision(
+    nextError,
+    trackedSessionError,
+    node?.textContent ?? "",
+    node?.dataset.error === "true"
+  );
+  trackedSessionError = decision.nextTrackedError;
+  if (decision.kind === "show") {
+    if (node) {
+      node.textContent = decision.message;
+      node.dataset.error = "true";
+    }
+  } else if (decision.kind === "clear") {
+    setNotice("");
+  }
 }
 
 function setRailNotice(message: string, isError = false): void {
@@ -1019,8 +1061,10 @@ function mountFullTranscript(transcript: CliSessionTranscript, options: { restor
     renderRawView(transcript);
   }
   if (transcript.summary.lastError) {
+    trackedSessionError = transcript.summary.lastError;
     setNotice(transcript.summary.lastError, true);
   } else {
+    trackedSessionError = undefined;
     setNotice("");
   }
 
@@ -1132,7 +1176,7 @@ function applyDeltasToCurrentTranscript(
         syncCanvasHeader(currentTranscript.summary);
         if (delta.queue.length === 0) {
           const noticeEl = el("notice");
-          if (!noticeEl.classList.contains("error") && (noticeEl.textContent ?? "").includes("已加入队列")) {
+          if (noticeEl.dataset.error !== "true" && (noticeEl.textContent ?? "").includes("已加入队列")) {
             setNotice("");
           }
         }
@@ -1154,14 +1198,12 @@ function applyDeltasToCurrentTranscript(
         break;
       }
       case "session.status": {
-        const merged: CliSessionSummary = {
-          ...currentTranscript.summary,
-          ...delta.summary,
-          lastAssistantText: delta.summary.lastAssistantPreview || currentTranscript.summary.lastAssistantText
-        };
+        const merged = mergeRailSessionSummary(currentTranscript.summary, delta.summary, {
+          preserveLastAssistantText: true
+        });
         currentTranscript.summary = merged;
         syncCanvasHeader(merged);
-        if (merged.lastError) setNotice(merged.lastError, true);
+        syncSessionErrorNotice(merged.lastError);
         break;
       }
     }
@@ -1243,6 +1285,7 @@ async function selectSession(targetId: string, options: { forceFull?: boolean; r
           latestSeq: Math.max(currentTranscript.summary.latestSeq, res.summary.latestSeq)
         };
         syncCanvasHeader(currentTranscript.summary);
+        syncSessionErrorNotice(currentTranscript.summary.lastError);
       }
       applyDeltasToCurrentTranscript(targetId, res.deltas, res.latestSeq);
     } else if (res.transcript) {
@@ -1340,6 +1383,7 @@ async function reconcileActiveTranscript(force = false): Promise<void> {
           latestSeq: Math.max(currentTranscript.summary.latestSeq, res.summary.latestSeq)
         };
         syncCanvasHeader(currentTranscript.summary);
+        syncSessionErrorNotice(currentTranscript.summary.lastError);
       }
       if (res.deltas.length > 0) {
         applyDeltasToCurrentTranscript(targetId, res.deltas, res.latestSeq);
@@ -2244,11 +2288,7 @@ void view.services.subscribe(SERVICE_ID, (event) => {
       const rail = payload.summary as CliRailSessionSummary | undefined;
       if (!rail) return;
       const idx = sessions.findIndex((s) => s.cliSessionId === rail.cliSessionId);
-      const merged: CliSessionSummary = {
-        ...(idx >= 0 ? sessions[idx]! : ({} as CliSessionSummary)),
-        ...rail,
-        lastAssistantText: rail.lastAssistantPreview
-      };
+      const merged = mergeRailSessionSummary(idx >= 0 ? sessions[idx] : undefined, rail);
       if (idx >= 0) sessions[idx] = merged;
       else sessions.unshift(merged);
       sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -2256,12 +2296,11 @@ void view.services.subscribe(SERVICE_ID, (event) => {
       if (!selectedId) {
         void selectSession(rail.cliSessionId);
       } else if (currentTranscript && currentTranscript.summary.cliSessionId === rail.cliSessionId) {
-        currentTranscript.summary = {
-          ...currentTranscript.summary,
-          ...rail,
-          lastAssistantText: rail.lastAssistantPreview || currentTranscript.summary.lastAssistantText
-        };
+        currentTranscript.summary = mergeRailSessionSummary(currentTranscript.summary, rail, {
+          preserveLastAssistantText: true
+        });
         syncSilenceIndicator(currentTranscript.summary);
+        syncSessionErrorNotice(currentTranscript.summary.lastError);
       }
       break;
     }
@@ -2355,10 +2394,12 @@ void view.context
   .then((ctx) => {
     wasViewVisible = ctx.visible;
     applyPluginViewAppearance(ctx);
+    document.documentElement.dataset.themeName = ctx.theme.name;
   })
   .catch(() => undefined);
 const unsubscribeContext = view.context.subscribe((ctx) => {
   applyPluginViewAppearance(ctx);
+  document.documentElement.dataset.themeName = ctx.theme.name;
   if (ctx.visible && !wasViewVisible) {
     syncSilenceIndicator(currentTranscript?.summary);
     void reconcileActiveTranscript(false);

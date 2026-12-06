@@ -548,7 +548,7 @@ export function createManifest() {
           engine: engineProp
         }), dependencies: { limit: ["view"] }, if: { required: ["view"] },
           then: { not: { anyOf: ["includeHistory", "includeModels", "refreshModels"].map(key => ({ required: [key] })) } } },
-        { riskLevel: "low", idempotent: true, timeoutMs: 45_000 }
+        { riskLevel: "low", idempotent: true, timeoutMs: 60_000 }
       ), discovery: { intents: ["list native CLI sessions", "discover native provider sessions", "inspect managed CLI engines"] } },
       tool(
         "start",
@@ -639,7 +639,7 @@ export function createManifest() {
         {
           riskLevel: "high",
           idempotent: false,
-          timeoutMs: 90_000,
+          timeoutMs: 150_000,
           permissions: [{ name: "file.read" }, { name: "process.exec" }]
         }
       ),
@@ -712,7 +712,7 @@ export function createManifest() {
         {
           riskLevel: "high",
           idempotent: false,
-          timeoutMs: 60_000,
+          timeoutMs: 150_000,
           permissions: [{ name: "process.exec" }]
         }
       ),
@@ -760,7 +760,7 @@ export function createManifest() {
         {
           riskLevel: "high",
           idempotent: false,
-          timeoutMs: 30_000,
+          timeoutMs: 60_000,
           permissions: [{ name: "process.exec" }]
         }
       ),
@@ -787,7 +787,7 @@ export function createManifest() {
         {
           riskLevel: "high",
           idempotent: false,
-          timeoutMs: 45_000,
+          timeoutMs: 60_000,
           permissions: [{ name: "process.exec" }]
         }
       ),
@@ -819,7 +819,7 @@ export function createManifest() {
             description: "Include bounded raw stdout/stderr tail snippets."
           }
         }),
-        { riskLevel: "low", idempotent: true, timeoutMs: 30_000 }
+        { riskLevel: "low", idempotent: true, timeoutMs: 60_000 }
       ),
       tool(
         "handoff",
@@ -880,7 +880,7 @@ export function createManifest() {
         {
           riskLevel: "medium",
           idempotent: false,
-          timeoutMs: 60_000,
+          timeoutMs: 90_000,
           permissions: [{ name: "process.exec" }]
         }
       ),
@@ -938,7 +938,7 @@ export function createManifest() {
         {
           riskLevel: "medium",
           idempotent: false,
-          timeoutMs: 30_000,
+          timeoutMs: 60_000,
           permissions: [{ name: "process.exec" }]
         }
       ),
@@ -954,7 +954,7 @@ export function createManifest() {
             description: "Maximum number of native sessions to list per engine (defaults to 25)."
           }
         }),
-        { riskLevel: "low", idempotent: true, timeoutMs: 45_000 }
+        { riskLevel: "low", idempotent: true, timeoutMs: 60_000 }
       ), agentExposure: "never" },
       tool(
         "importNative",
@@ -975,7 +975,7 @@ export function createManifest() {
         {
           riskLevel: "medium",
           idempotent: false,
-          timeoutMs: 60_000,
+          timeoutMs: 120_000,
           permissions: [{ name: "file.read" }, { name: "process.exec" }]
         }
       )

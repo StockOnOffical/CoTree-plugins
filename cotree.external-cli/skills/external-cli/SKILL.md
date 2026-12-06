@@ -3,7 +3,7 @@ name: cotree.external-cli.external-cli
 description: 直接托管并控制全部 9 个外部 Agent CLI（Codex、Claude Code、Antigravity / agy、Gemini、OpenCode、Qwen Code、Kiro、Goose、自定义 ACP）的完整生命周期：默认事件驱动自动订阅（start/steer/respond 自动返回 waitRef，配合 Task.wait 持久休眠释放槽位并由 session.wake 自动唤醒，无 9 分钟轮询上限）、运行中插话、队列调度、审批干预、跨引擎无损交接、分支、压缩、检查点撤回、原生会话导入与 Group worktree 并行委派。
 ---
 
-# 外部 Agent CLI 托管使用指南 (v0.8.5)
+# 外部 Agent CLI 托管使用指南 (v0.8.8)
 
 本插件把外部 Agent CLI 托管在 CoTree 的 `cli-runner` 控制面 Service 与 `ManagedProcessManager` 之下，所有受管会话都会通过合并、限字节的增量协议实时同步到 Desktop 右侧「外部 CLI 侧栏」与主画布「外部 CLI 会话详情」双视图中。
 
@@ -26,7 +26,7 @@ description: 直接托管并控制全部 9 个外部 Agent CLI（Codex、Claude 
 | --- | --- | --- | --- |
 | `codex` | `codex` | `codex.app-server.v2.jsonrpc` | 单进程多 `threadId` 复用、原生 `turn/steer`、`turn/interrupt`、Plan/Fast、`reasoningEffort`、结构化审批、原生 `fork`/`revert`/`compact`/`list`、`thread/inject_items` 交接 |
 | `claude` | `claude` | `claude.agent-sdk.v1` | 在线切模型/思考深度/权限/Plan、`priority: "next"` 插话、结构化审批、`forkSession`/`resumeSessionAt`、`/compact` |
-| `antigravity` | `agy` | `antigravity.stream-json.ndjson` | 双向长驻多轮、`--conversation` 续聊；不支持结构化 JSON-RPC 审批（`respond` 需使用 `text` 文本模式）与 `reasoningEffort`/`fast`（返回显式 `unsupported`）；`stop(mode='interrupt')` 尝试 `stdin_eof`，未确认时提示使用 `mode='kill'` |
+| `antigravity` | `agy` | `antigravity.stream-json.ndjson` | 双向长驻多轮、`--conversation` 续聊；不支持轮内注入（`midTurnSteer=false`，运行中 `steer` 默认降级为 `queue`，传 `strategy='interrupt_and_resume'` 可停止当前轮次并通过 `--conversation` 续聊）、结构化 JSON-RPC 审批（`respond` 需使用 `text` 文本模式）与 `reasoningEffort`/`fast`（返回显式 `unsupported`）；`stop(mode='interrupt')` 尝试 `stdin_eof`，未确认时提示使用 `mode='kill'` |
 | `gemini` | `gemini` | `acp.v1-v2.jsonrpc`（回退 `stream-json`） | ACP 结构化审批与软中断；不支持 `midTurnSteer`（运行中 `steer` 自动降级 `queue` 返回 `effectiveStrategy`+`degradedReason`）、不支持 `plan`/`reasoningEffort`/`fast` |
 | `opencode` | `opencode` | `acp.v1-v2.jsonrpc`（回退 `run --format json`） | 动态 `opencode models`、ACP `reasoningEffort`、Plan 与原生 `fork`；不支持 `midTurnSteer`（自动降级 `queue`） |
 | `qwen` | `qwen` | `acp.v1-v2.jsonrpc`（兼容 `--experimental-acp` 与 `stream-json`） | ACP Plan 与结构化审批；不支持 `midTurnSteer`（自动降级 `queue`） |

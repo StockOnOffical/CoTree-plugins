@@ -112,6 +112,8 @@ function stringifyCommand(value: unknown): string {
   return "";
 }
 
+const MAX_TOOL_OUTPUT_CHARS = 48_000;
+
 function stringifyPreview(value: unknown, limit = 4000): string {
   if (typeof value === "string") return truncateText(value, limit);
   if (value === undefined || value === null) return "";
@@ -508,7 +510,7 @@ export function parseCodexStdoutLine(line: string, nowIso: string, makeIntervent
         }
         if (itemType === "mcpToolCall" || itemType === "toolCall") {
           const toolName = asString(item?.tool) ?? asString(item?.name) ?? itemType;
-          const output = stringifyPreview(item?.result ?? item?.output ?? item?.error);
+          const output = stringifyPreview(item?.result ?? item?.output ?? item?.error, MAX_TOOL_OUTPUT_CHARS);
           const failed = item?.status === "failed" || Boolean(item?.error);
           return [{
             kind: "tool_completed",
@@ -521,7 +523,7 @@ export function parseCodexStdoutLine(line: string, nowIso: string, makeIntervent
         }
         if (itemType === "collabAgentToolCall") {
           const toolName = `collab:${asString(item?.tool) ?? "agent"}`;
-          const output = stringifyPreview(item?.agentsStates ?? item?.result ?? item?.error);
+          const output = stringifyPreview(item?.agentsStates ?? item?.result ?? item?.error, MAX_TOOL_OUTPUT_CHARS);
           const failed = item?.status === "failed" || Boolean(item?.error);
           return [{
             kind: "tool_completed",
@@ -818,7 +820,7 @@ export function parseClaudeStdoutLine(line: string, nowIso: string, makeInterven
       if (asString(rec?.type) === "tool_result") {
         const toolUseId = asString(rec?.tool_use_id) ?? "tool";
         const isError = rec?.is_error === true;
-        const output = stringifyPreview(rec?.content);
+        const output = stringifyPreview(rec?.content, MAX_TOOL_OUTPUT_CHARS);
         actions.push({
           kind: "tool_completed",
           blockKey: `claude-tool:${toolUseId}`,
@@ -1037,7 +1039,8 @@ export function parseAntigravityStdoutLine(line: string, nowIso: string, makeInt
             : toolErrorMessage
           : undefined;
         const resultPreview =
-          formattedError ?? stringifyPreview(toolInfo?.result ?? toolInfo?.output ?? toolError);
+          formattedError ??
+          stringifyPreview(toolInfo?.result ?? toolInfo?.output ?? toolInfo?.diff ?? toolError, MAX_TOOL_OUTPUT_CHARS);
         const failed = state === "ERROR" || state === "FAILED" || Boolean(toolError);
         actions.push({
           kind: "tool_completed",

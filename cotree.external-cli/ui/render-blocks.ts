@@ -705,25 +705,104 @@ export function createBlockDomHandle(
                 : "错误输出"
               : "系统";
 
+  const formatDurationCompact = (ms?: number): string => {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 50) return "";
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
+    const mins = Math.floor(ms / 60_000);
+    const secs = Math.round((ms % 60_000) / 1000);
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  };
+
+  const resolveBlockDurationMs = (blk: CliTranscriptBlock): number | undefined => {
+    if (typeof blk.meta?.durationMs === "number" && Number.isFinite(blk.meta.durationMs)) {
+      return blk.meta.durationMs;
+    }
+    if (blk.status !== "streaming" && blk.status !== "pending") {
+      const start = Date.parse(blk.startedAt);
+      const end = Date.parse(blk.updatedAt);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        return end - start;
+      }
+    }
+    return undefined;
+  };
+
+  const getToolParams = (blk: CliTranscriptBlock): Record<string, unknown> | undefined => {
+    const rawParams = blk.meta?.parameters;
+    if (!rawParams || typeof rawParams !== "object" || Array.isArray(rawParams)) return undefined;
+    return rawParams as Record<string, unknown>;
+  };
+
+  const pickStringParam = (params: Record<string, unknown>, keys: readonly string[]): { key: string; value: string } | undefined => {
+    for (const key of keys) {
+      const val = params[key];
+      if (typeof val === "string" && val.trim()) {
+        return { key, value: val.trim() };
+      }
+    }
+    return undefined;
+  };
+
   const formatWorklogTitle = (blk: CliTranscriptBlock): string => {
     const base = stripAnsi(blk.title);
     if (blk.kind !== "tool") return base;
-    const rawParams = blk.meta?.parameters;
-    if (!rawParams || typeof rawParams !== "object" || Array.isArray(rawParams)) return base;
-    const params = rawParams as Record<string, unknown>;
-    const candidate =
-      params.Path ??
-      params.path ??
-      params.file_path ??
-      params.filePath ??
-      params.DirectoryPath ??
-      params.SearchPath ??
-      params.CommandLine ??
-      params.command;
-    if (typeof candidate !== "string" || !candidate.trim()) return base;
-    const compact = candidate.trim().replace(/\s+/g, " ");
-    const truncated = compact.length > 72 ? `${compact.slice(0, 69)}…` : compact;
-    return `${base} · ${truncated}`;
+    const params = getToolParams(blk);
+    if (!params) return base;
+
+    const primary = pickStringParam(params, [
+      "Path",
+      "path",
+      "file_path",
+      "filePath",
+      "TargetFile",
+      "DirectoryPath",
+      "SearchPath",
+      "CommandLine",
+      "command",
+      "cmd",
+      "Query",
+      "query",
+      "Pattern",
+      "pattern",
+      "Url",
+      "url"
+    ]);
+    if (primary) {
+      const compact = primary.value.replace(/\s+/g, " ");
+      const truncated = compact.length > 72 ? `${compact.slice(0, 69)}…` : compact;
+      return `${base} · ${truncated}`;
+    }
+
+    if (typeof params.Action === "string" && params.Action.trim()) {
+      const taskId = typeof params.TaskId === "string" ? params.TaskId.split("/").pop() : undefined;
+      return taskId ? `${base} · ${params.Action.trim()} · ${taskId}` : `${base} · ${params.Action.trim()}`;
+    }
+
+    if (Array.isArray(params.steps) && params.steps.length > 0) {
+      const total = params.steps.length;
+      const done = params.steps.filter(
+        (s) => s && typeof s === "object" && (s as Record<string, unknown>).status === "done"
+      ).length;
+      const active = params.steps.find(
+        (s) => s && typeof s === "object" && (s as Record<string, unknown>).status === "in_progress"
+      ) as Record<string, unknown> | undefined;
+      const activeTitle = typeof active?.title === "string" ? active.title : "";
+      const suffix = activeTitle
+        ? `${done}/${total} · ${activeTitle.length > 44 ? `${activeTitle.slice(0, 41)}…` : activeTitle}`
+        : `${done}/${total}`;
+      return `${base} · ${suffix}`;
+    }
+
+    if (typeof params.DurationSeconds === "number" || typeof params.CronExpression === "string") {
+      const timing =
+        typeof params.DurationSeconds === "number" ? `${params.DurationSeconds}s` : String(params.CronExpression);
+      const prompt = typeof params.Prompt === "string" ? params.Prompt.trim().replace(/\s+/g, " ") : "";
+      const suffix = prompt ? `${timing} · ${prompt.length > 44 ? `${prompt.slice(0, 41)}…` : prompt}` : timing;
+      return `${base} · ${suffix}`;
+    }
+
+    return base;
   };
 
   const titleEl = document.createElement("span");
@@ -732,16 +811,23 @@ export function createBlockDomHandle(
   const chevron = createUiIcon("chevronRight", 13, "worklog-chevron");
   left.append(kindIcon, kindLabel, titleEl, chevron);
 
+  const trailingWrap = document.createElement("span");
+  trailingWrap.className = "worklog-trailing-group";
+  const durationEl = document.createElement("span");
+  durationEl.className = "worklog-duration tabular-nums";
   const statusPill = document.createElement("span");
   const syncStatusPill = () => {
     const exitCode = typeof block.meta?.exitCode === "number" ? block.meta.exitCode : undefined;
     const isDiag = block.kind === "stderr" && block.meta?.diagnostic === true;
     const lineCount = typeof block.meta?.lineCount === "number" ? block.meta.lineCount : undefined;
+    const durText = formatDurationCompact(resolveBlockDurationMs(block));
+    durationEl.textContent = durText;
+    durationEl.hidden = !durText;
     const tone = isDiag
       ? "idle"
       : block.status === "failed" || (exitCode !== undefined && exitCode !== 0)
         ? "err"
-        : block.status === "pending"
+        : block.status === "pending" || block.status === "interrupted"
           ? "warn"
           : block.status === "streaming"
             ? "run"
@@ -755,37 +841,288 @@ export function createBlockDomHandle(
           : blockStatusLabel(block.status);
   };
   syncStatusPill();
-  summary.append(left, statusPill);
+  trailingWrap.append(durationEl, statusPill);
+  summary.append(left, trailingWrap);
   details.append(summary);
 
   const bodyContainer = document.createElement("div");
   bodyContainer.className = "worklog-details";
   let textPre: HTMLPreElement | undefined;
+  let outputSectionEl: HTMLElement | undefined;
+  let emptyHintEl: HTMLElement | undefined;
   let expandBtn: HTMLButtonElement | undefined;
+
+  const makeCopyBtn = (getText: () => string, label = "复制"): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "worklog-copy-btn";
+    setIconAndText(btn, "copy", label, 11);
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const text = getText();
+      if (!text) return;
+      void navigator.clipboard?.writeText(text).then(() => {
+        setIconAndText(btn, "check", "已复制", 11);
+        setTimeout(() => setIconAndText(btn, "copy", label, 11), 1200);
+      });
+    });
+    return btn;
+  };
+
+  const renderEditDiffBlock = (oldText: string, newText: string): HTMLElement => {
+    const pre = document.createElement("pre");
+    pre.className = "cli-diff-pre";
+    for (const line of oldText.split(/\r?\n/)) {
+      const span = document.createElement("span");
+      span.className = "diff-del";
+      span.textContent = `- ${line}`;
+      pre.append(span);
+    }
+    for (const line of newText.split(/\r?\n/)) {
+      const span = document.createElement("span");
+      span.className = "diff-add";
+      span.textContent = `+ ${line}`;
+      pre.append(span);
+    }
+    return pre;
+  };
 
   const renderBodyContent = () => {
     bodyContainer.replaceChildren();
     textPre = undefined;
+    outputSectionEl = undefined;
+    emptyHintEl = undefined;
     expandBtn = undefined;
 
-    if (block.kind === "tool" && block.meta?.parameters) {
-      const paramPre = document.createElement("pre");
-      paramPre.className = "cli-pre compact";
-      paramPre.textContent = JSON.stringify(block.meta.parameters, null, 2);
-      bodyContainer.append(paramPre);
+    const params = block.kind === "tool" ? getToolParams(block) : undefined;
+    const consumedKeys = new Set<string>();
+    let targetFilePath: string | undefined;
+
+    // 1. Command bar for command blocks or shell-like tools
+    const commandVal =
+      block.kind === "command"
+        ? typeof block.meta?.command === "string" && block.meta.command.trim()
+          ? block.meta.command.trim()
+          : stripAnsi(block.title).trim()
+        : params
+          ? pickStringParam(params, ["CommandLine", "command", "cmd"])
+          : undefined;
+    const cmdString = typeof commandVal === "string" ? commandVal : commandVal?.value;
+    if (typeof commandVal === "object" && commandVal?.key) consumedKeys.add(commandVal.key);
+    const cwdVal =
+      (typeof block.meta?.cwd === "string" && block.meta.cwd.trim() ? block.meta.cwd.trim() : undefined) ??
+      (params ? pickStringParam(params, ["Cwd", "cwd", "WorkingDirectory"])?.value : undefined);
+    if (params) {
+      for (const k of ["Cwd", "cwd", "WorkingDirectory"]) {
+        if (typeof params[k] === "string") consumedKeys.add(k);
+      }
     }
 
+    if (cmdString) {
+      const cmdBar = document.createElement("div");
+      cmdBar.className = "worklog-cmd-bar";
+      const cmdMain = document.createElement("div");
+      cmdMain.className = "worklog-cmd-main";
+      const code = document.createElement("code");
+      code.className = "worklog-cmd-text cli-mono";
+      code.textContent = `$ ${cmdString}`;
+      cmdMain.append(code);
+      if (cwdVal) {
+        const cwdEl = document.createElement("span");
+        cwdEl.className = "worklog-cmd-cwd cli-mono";
+        cwdEl.textContent = `cwd: ${cwdVal}`;
+        cmdMain.append(cwdEl);
+      }
+      cmdBar.append(cmdMain, makeCopyBtn(() => cmdString));
+      bodyContainer.append(cmdBar);
+    }
+
+    // 2. Clickable file target bar for file/path tools
+    if (params) {
+      const pathHit = pickStringParam(params, ["Path", "path", "file_path", "filePath", "TargetFile", "DirectoryPath", "SearchPath"]);
+      if (pathHit) {
+        consumedKeys.add(pathHit.key);
+        targetFilePath = pathHit.value;
+        const startLine =
+          typeof params.StartLine === "number"
+            ? params.StartLine
+            : typeof params.start_line === "number"
+              ? params.start_line
+              : typeof params.offset === "number"
+                ? params.offset
+                : undefined;
+        const endLine =
+          typeof params.EndLine === "number"
+            ? params.EndLine
+            : typeof params.end_line === "number"
+              ? params.end_line
+              : undefined;
+        if (startLine !== undefined) {
+          consumedKeys.add("StartLine");
+          consumedKeys.add("start_line");
+        }
+        if (endLine !== undefined) {
+          consumedKeys.add("EndLine");
+          consumedKeys.add("end_line");
+        }
+
+        const fileBar = document.createElement("div");
+        fileBar.className = "worklog-file-bar";
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "worklog-file-link cli-mono";
+        openBtn.title = `在 CoTree 中打开 ${pathHit.value}`;
+        const pathText = document.createElement("span");
+        pathText.className = "worklog-file-path";
+        pathText.textContent = pathHit.value;
+        openBtn.append(createUiIcon("fileCode", 12), pathText);
+        if (startLine !== undefined) {
+          const rangeBadge = document.createElement("span");
+          rangeBadge.className = "worklog-range-badge tabular-nums";
+          rangeBadge.textContent = endLine !== undefined ? `L${startLine}-L${endLine}` : `L${startLine}`;
+          openBtn.append(rangeBadge);
+        }
+        openBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          callbacks.onOpenFile?.(pathHit.value, startLine);
+        });
+        fileBar.append(openBtn, makeCopyBtn(() => pathHit.value, "复制路径"));
+        bodyContainer.append(fileBar);
+      }
+
+      // 3. Checklist view for update_steps
+      if (Array.isArray(params.steps) && params.steps.length > 0) {
+        consumedKeys.add("steps");
+        const sec = document.createElement("div");
+        sec.className = "worklog-section";
+        const head = document.createElement("div");
+        head.className = "worklog-section-head";
+        const lbl = document.createElement("span");
+        lbl.textContent = `执行步骤 (${params.steps.length})`;
+        head.append(lbl);
+        const list = document.createElement("div");
+        list.className = "worklog-steps-list";
+        for (const item of params.steps) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          const st = typeof rec.status === "string" ? rec.status : "pending";
+          const title = typeof rec.title === "string" ? rec.title : JSON.stringify(item);
+          const row = document.createElement("div");
+          row.className = `worklog-step-item status-${st}`;
+          const marker = document.createElement("span");
+          marker.className = "worklog-step-marker";
+          marker.textContent = st === "done" ? "✓" : st === "in_progress" ? "●" : st === "failed" ? "✕" : "○";
+          const txt = document.createElement("span");
+          txt.className = "worklog-step-title";
+          txt.textContent = title;
+          row.append(marker, txt);
+          list.append(row);
+        }
+        sec.append(head, list);
+        bodyContainer.append(sec);
+      }
+
+      // 4. Structured diff preview for edit params (Target/Replacement or old_string/new_string)
+      const oldStr =
+        typeof params.Target === "string"
+          ? params.Target
+          : typeof params.old_string === "string"
+            ? params.old_string
+            : undefined;
+      const newStr =
+        typeof params.Replacement === "string"
+          ? params.Replacement
+          : typeof params.new_string === "string"
+            ? params.new_string
+            : undefined;
+      if (oldStr !== undefined && newStr !== undefined) {
+        consumedKeys.add("Target");
+        consumedKeys.add("Replacement");
+        consumedKeys.add("old_string");
+        consumedKeys.add("new_string");
+        const sec = document.createElement("div");
+        sec.className = "worklog-section";
+        const head = document.createElement("div");
+        head.className = "worklog-section-head";
+        const lbl = document.createElement("span");
+        lbl.textContent = "编辑变更";
+        head.append(lbl);
+        sec.append(head, renderEditDiffBlock(oldStr, newStr));
+        bodyContainer.append(sec);
+      }
+
+      // 5. Remaining parameters (omit redundant single-field JSON noise)
+      const restEntries = Object.entries(params).filter(([k, v]) => !consumedKeys.has(k) && v !== undefined);
+      if (restEntries.length > 0) {
+        const restObj = Object.fromEntries(restEntries);
+        const jsonText = JSON.stringify(restObj, null, 2);
+        const sec = document.createElement("div");
+        sec.className = "worklog-section";
+        const head = document.createElement("div");
+        head.className = "worklog-section-head";
+        const lbl = document.createElement("span");
+        lbl.textContent = "参数";
+        head.append(lbl, makeCopyBtn(() => jsonText));
+        const paramPre = document.createElement("pre");
+        paramPre.className = "cli-pre compact";
+        paramPre.textContent = jsonText;
+        sec.append(head, paramPre);
+        bodyContainer.append(sec);
+      }
+    }
+
+    // 6. Output section
     const cleaned = stripAnsi(block.text || "");
     if (cleaned.trim()) {
+      const sec = document.createElement("div");
+      sec.className = "worklog-section";
+      const head = document.createElement("div");
+      head.className = "worklog-section-head";
+      const lineCount = cleaned.split(/\r?\n/).length;
+      const lbl = document.createElement("span");
+      const baseLabel =
+        block.kind === "file_change"
+          ? "变更内容"
+          : block.kind === "stderr" && !isDiagnosticStderr
+            ? "错误输出"
+            : "执行输出";
+      lbl.textContent = lineCount > 1 ? `${baseLabel} · ${lineCount} 行` : baseLabel;
+      head.append(lbl, makeCopyBtn(() => cleaned));
+      sec.append(head);
+
       if (block.kind === "file_change") {
-        bodyContainer.append(renderDiffPre(cleaned));
+        sec.append(renderDiffPre(cleaned));
       } else {
         const pre = document.createElement("pre");
-        pre.className = `cli-pre ${block.kind === "stderr" && !isDiagnosticStderr ? "stderr-pre" : ""}`;
+        pre.className = `cli-pre worklog-output-pre ${block.kind === "stderr" && !isDiagnosticStderr ? "stderr-pre" : ""}`;
         pre.textContent = cleaned;
         textPre = pre;
-        bodyContainer.append(pre);
+        sec.append(pre);
       }
+      outputSectionEl = sec;
+      bodyContainer.append(sec);
+    } else if (block.kind === "tool" || block.kind === "command") {
+      const hint = document.createElement("div");
+      hint.className = "worklog-empty-hint";
+      const dur = formatDurationCompact(resolveBlockDurationMs(block));
+      const durPart = dur ? `（耗时 ${dur}）` : "";
+      if (block.status === "streaming") {
+        hint.textContent = "工具执行中… 部分 CLI（如 Antigravity）将在执行完成后一次性返回完整输出。";
+      } else if (block.status === "interrupted") {
+        hint.textContent = `执行已中断${durPart}。`;
+      } else if (block.status === "failed") {
+        hint.textContent = `执行失败${durPart}，未返回详细输出文本。`;
+      } else {
+        const toolName = String(block.meta?.toolName ?? block.title ?? "").toLowerCase();
+        const isFileMutation =
+          Boolean(targetFilePath) &&
+          (toolName.includes("edit") || toolName.includes("write") || toolName.includes("replace"));
+        hint.textContent = isFileMutation
+          ? `已完成${durPart} · 该 CLI 协议未返回输出正文，可点击上方路径查看文件内容或打开变更审阅。`
+          : `已完成${durPart} · 该工具未返回额外文本输出。`;
+      }
+      emptyHintEl = hint;
+      bodyContainer.append(hint);
     }
 
     if (block.outputOmitted && callbacks.onLoadBlockDetail) {
@@ -825,26 +1162,44 @@ export function createBlockDomHandle(
         renderBodyContent();
         return;
       }
+      if (emptyHintEl) {
+        emptyHintEl.remove();
+        emptyHintEl = undefined;
+      }
       if (!textPre) {
+        const sec = document.createElement("div");
+        sec.className = "worklog-section";
+        const head = document.createElement("div");
+        head.className = "worklog-section-head";
+        const lbl = document.createElement("span");
+        lbl.textContent = block.kind === "stderr" && !isDiagnosticStderr ? "错误输出" : "执行输出";
+        head.append(lbl, makeCopyBtn(() => stripAnsi(block.text || "")));
         const pre = document.createElement("pre");
-        pre.className = "cli-pre";
+        pre.className = `cli-pre worklog-output-pre ${block.kind === "stderr" && !isDiagnosticStderr ? "stderr-pre" : ""}`;
         pre.textContent = clean;
+        sec.append(head, pre);
         textPre = pre;
-        if (expandBtn) bodyContainer.insertBefore(pre, expandBtn);
-        else bodyContainer.append(pre);
+        outputSectionEl = sec;
+        if (expandBtn) bodyContainer.insertBefore(sec, expandBtn);
+        else bodyContainer.append(sec);
       } else {
         textPre.append(document.createTextNode(clean));
       }
     },
-    updateStatus(status, title, meta) {
+    updateStatus(status, title, meta, updatedAt) {
       block.status = status;
       if (title) {
         block.title = title;
       }
       if (meta) block.meta = { ...(block.meta ?? {}), ...meta };
+      if (updatedAt) block.updatedAt = updatedAt;
       titleEl.textContent = formatWorklogTitle(block);
       details.classList.toggle("is-failed", block.status === "failed");
       syncStatusPill();
+      // Always re-render body on status transition so duration, completed hints, and updated parameters appear immediately.
+      if (!outputSectionEl || meta) {
+        renderBodyContent();
+      }
     },
     replaceBlock(next) {
       block = { ...next };

@@ -107,7 +107,8 @@ class BrokeredClaudeProcess extends EventEmitter implements SpawnedProcess {
     private readonly cwdRelative: string,
     spawnOptions: SpawnOptions,
     private readonly onSpawned: (processId: string) => void,
-    private readonly onStderr: (chunk: string) => void
+    private readonly onStderr: (chunk: string) => void,
+    customEnv?: Record<string, string>
   ) {
     super();
     this.stdout = new PassThrough();
@@ -118,7 +119,8 @@ class BrokeredClaudeProcess extends EventEmitter implements SpawnedProcess {
       CLICOLOR: "0",
       MISE_OFFLINE: "1",
       CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
-      CLAUDE_CODE_ENTRYPOINT: spawnOptions.env.CLAUDE_CODE_ENTRYPOINT || "sdk-ts"
+      CLAUDE_CODE_ENTRYPOINT: spawnOptions.env.CLAUDE_CODE_ENTRYPOINT || "sdk-ts",
+      ...(customEnv ?? {})
     };
     if (spawnOptions.env.ENABLE_CLAUDEAI_MCP_SERVERS) {
       brokerEnv.ENABLE_CLAUDEAI_MCP_SERVERS = spawnOptions.env.ENABLE_CLAUDEAI_MCP_SERVERS;
@@ -299,6 +301,7 @@ export class ClaudeSdkSession {
       resumeSessionAt?: string;
       forkSession?: boolean;
       extraArgs?: string[];
+      customEnv?: Record<string, string>;
     }
   ) {
     this.permissionMode = config.permissionMode;
@@ -353,7 +356,8 @@ export class ClaudeSdkSession {
             this.config.cwdRelative,
             spawnOptions,
             (pid) => this.callbacks.onProcessId(pid),
-            (chunk) => this.callbacks.onStderr(chunk)
+            (chunk) => this.callbacks.onStderr(chunk),
+            this.config.customEnv
           );
           this.brokeredProcess = proc;
           return proc;
@@ -735,14 +739,20 @@ export class ClaudeSdkSession {
               ? rec.content
               : Array.isArray(rec?.content)
                 ? rec.content
-                    .map((c) => asString(asRecord(c)?.text) ?? "")
+                    .map((c) => {
+                      if (typeof c === "string") return c;
+                      const cr = asRecord(c);
+                      return asString(cr?.text) ?? asString(cr?.content) ?? "";
+                    })
                     .filter(Boolean)
                     .join("\n")
-                : "";
+                : rec?.content && typeof rec.content === "object"
+                  ? JSON.stringify(rec.content, null, 2)
+                  : "";
           actions.push({
             kind: "tool_completed",
             blockKey: `tool:${toolUseId}`,
-            ...(outText ? { output: truncateText(stripAnsi(outText), 24_000) } : {}),
+            ...(outText ? { output: truncateText(stripAnsi(outText), 48_000) } : {}),
             status: isError ? "failed" : "completed"
           });
         }
