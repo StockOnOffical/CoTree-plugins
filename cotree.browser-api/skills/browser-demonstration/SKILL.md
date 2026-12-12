@@ -33,3 +33,10 @@ description: 理解用户附加的浏览器操作流程或 API 选择，使用�
 先用 status 检查 capture 能力，用 capture.targets 列出当前工作区的具体 sessionId/tabId，让用户明确目标后调用 capture.start（稳定 requestId）。不自动选择其他窗口/工作区。每次 pause/resume/stop/mark 使用新的 requestId；失败时用 status/read 核对，重试同一命令保持其 requestId。暂停期间不采集。
 
 用户结束后，workflow.save 以 captureId、throughSequence、标题和编辑保存固定版本；旧版本不覆盖。并发版本需展示给用户选择。selection.create 可保存并创建固定选择；附加动作只写草稿，不发送对话或执行请求。没有宿主采集能力时仍可使用旧接口目录，明确说明无法录制。
+
+## 自动化测试与快速接口抓取
+
+- 收到单个或多个接口引用（JSON `{ profile, id }` 或引用列表）时，先通过 `BrowserApi` 的 `action=get` 读取每个接口的完整定义与约束，再按任务设计测试或抓取计划。
+- 接口自动化测试：按「正常入参 → 边界条件 → 异常参数」组织用例；每次请求必须分配全新的唯一 `operationId`，对 `GET/HEAD` 只用顶层 `query` 覆写参数、严禁传 `body`；涉及 `POST/PUT/PATCH/DELETE` 写操作前说明实际修改内容并遵循当前审批策略。以实际返回的 HTTP 状态码、响应结构与业务字段为依据输出通过/失败项，不凭想象补全未观察到的结果。
+- 端到端测试：同时核对页面可见渲染结果与对应接口观测，遇到覆盖缺口或页面改版时基于当前页面新观察重新定位，明确报告已完成验证项与缺失证据。
+- 快速抓取与脚本生成：仅提取所需业务字段并结构化汇总；生成可复用测试或抓取脚本时绝不硬编码 Cookie、`Authorization` 或敏感令牌，保持通过参数/环境变量或 `BrowserApi` 登录态运行。

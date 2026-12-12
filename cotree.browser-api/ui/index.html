@@ -1,68 +1,346 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>浏览器 API</title><link rel="stylesheet" href="app.css"></head>
-<body class="cotree-plugin-view">
-  <header>
-    <div class="row between"><h1>浏览器 API</h1><div class="row"><button id="open-browser" class="cotree-button">打开浏览器</button><button id="help" class="cotree-button quiet" aria-expanded="true" aria-controls="guide">使用指南</button></div></div>
-    <p id="storage" class="muted">正在连接浏览器…</p>
-    <p id="environment" class="compact"><strong id="environment-name">默认浏览器</strong><span class="muted"> · 登录状态跨工作目录共享</span></p>
-    <div class="row between recording"><label class="check"><input type="checkbox" id="recording"><strong id="recording-label">自动发现接口</strong></label></div>
-    <p class="muted compact">自动记录所有浏览器环境的网页接口；下方只显示当前环境的记录。</p>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>浏览器 API 工作台</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="cotree-plugin-view wb-body">
+  <header class="wb-header">
+    <div class="wb-header-top">
+      <div class="wb-title-group">
+        <h1>浏览器 API</h1>
+        <button id="env-pill" type="button" class="wb-env-pill" title="查看或切换多账号浏览器环境">
+          <span class="wb-dot wb-dot-ok" aria-hidden="true"></span>
+          <strong id="environment-name">默认浏览器</strong>
+        </button>
+      </div>
+      <div class="wb-header-actions">
+        <button id="open-browser" type="button" class="wb-btn wb-btn-outline wb-btn-sm">打开浏览器</button>
+        <button id="help" type="button" class="wb-btn wb-btn-ghost wb-btn-sm" aria-expanded="true" aria-controls="guide" title="使用指南">使用指南</button>
+      </div>
+    </div>
+
+    <div class="wb-meta-bar">
+      <p id="storage" class="wb-caption">正在连接浏览器…</p>
+      <p id="environment" class="wb-caption wb-env-caption" hidden></p>
+    </div>
+
+    <nav class="wb-tabs" aria-label="工作台视图" role="tablist">
+      <button id="show-apis" type="button" class="wb-tab" role="tab" aria-pressed="true" aria-selected="true">
+        <span class="wb-tab-label">接口抓包</span>
+        <span id="tab-api-count" class="wb-tab-badge tabular-nums">0</span>
+      </button>
+      <button id="show-workflows" type="button" class="wb-tab" role="tab" aria-pressed="false" aria-selected="false">
+        <span class="wb-tab-label">录制测试</span>
+        <span id="tab-wf-badge" class="wb-tab-badge" hidden></span>
+      </button>
+    </nav>
   </header>
-  <div id="notice" role="status" aria-live="polite"></div>
-  <main>
-    <nav class="row" aria-label="工作台视图"><button id="show-workflows" class="cotree-button">操作流程</button><button id="show-apis" class="cotree-button">全部接口</button></nav>
-    <section id="workflows" hidden></section>
-    <div id="api-sections">
-    <section id="directory">
-      <section id="guide" class="guide" aria-label="使用指南">
-        <h2>从网页操作到 Agent 任务</h2>
-        <ol><li><strong>登录网站</strong><span>打开内置浏览器，登录你要使用的网站。</span></li><li><strong>操作并记录</strong><span>开启自动记录，再查询列表、切换筛选或翻页；回到此面板点击“刷新”。</span></li><li><strong>收藏并交给 Agent</strong><span>选择有用的接口，填写用途并收藏。写下任务目标，填入对话后发送。</span></li></ol>
-        <p class="muted compact">自动记录 Fetch / XHR 请求，过滤图片、样式等静态资源和登录提交；浏览器提供登录态，无需复制 cookie。</p>
-      </section>
-      <section class="toolbar" aria-label="接口筛选">
-        <div class="row between"><h2>接口目录 <span id="count" class="muted">0 个接口</span></h2><button id="refresh" class="cotree-button">刷新</button></div>
-        <input id="search" class="cotree-input" placeholder="搜索名称、站点或路径" aria-label="搜索接口">
-        <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
-        <details id="environments"><summary>高级 · 多账号环境</summary>
-          <p class="muted">只用一套网站账号时，无需设置。同一网站需要多个账号时，使用独立环境隔离登录状态与接口记录。</p>
-          <label>选择浏览器环境<select id="profile" class="cotree-select" aria-label="选择浏览器环境"><option value="managed">默认浏览器</option></select></label>
-          <p class="muted compact">选择后会打开对应浏览器。新环境需单独登录，不会复制其他环境的账号。</p>
-          <details id="new-environment"><summary>新建独立环境</summary>
-            <label>环境名称<input id="environment-input" class="cotree-input" maxlength="64" placeholder="例如：公司账号、个人账号"></label>
-            <button id="create-environment" class="cotree-button">创建并打开浏览器</button>
+
+  <div id="notice" class="wb-notice" role="status" aria-live="polite"></div>
+
+  <main class="wb-main">
+    <section id="workflows" class="wb-pane" hidden></section>
+
+    <div id="api-sections" class="wb-pane">
+      <!-- Directory View -->
+      <section id="directory" class="wb-stack">
+        <!-- Reactive 1-2-3 Quick Start Guide -->
+        <section id="guide" class="wb-guide" aria-label="使用指南">
+          <div class="wb-guide-head">
+            <h2>3 步上手：快速抓包与自动化测试</h2>
+            <button id="dismiss-guide" type="button" class="wb-icon-btn" aria-label="收起指南" title="收起指南"></button>
+          </div>
+          <ol class="wb-stepper">
+            <li id="guide-step-1" class="wb-step-item">
+              <span class="wb-step-num tabular-nums">1</span>
+              <div class="wb-step-body">
+                <strong>打开内置浏览器并登录</strong>
+                <span>登录后点击查询、翻页或筛选，Fetch / XHR 接口会自动进入下方列表。</span>
+              </div>
+            </li>
+            <li id="guide-step-2" class="wb-step-item">
+              <span class="wb-step-num tabular-nums">2</span>
+              <div class="wb-step-body">
+                <strong>点 ★ 星标收藏，或切到「录制测试」</strong>
+                <span>接口抓包适合单接口调试与 cURL 导出；录制测试可记录完整操作步骤与固定样本。</span>
+              </div>
+            </li>
+            <li id="guide-step-3" class="wb-step-item">
+              <span class="wb-step-num tabular-nums">3</span>
+              <div class="wb-step-body">
+                <strong>直接试发调试，或套用模板交给 Agent</strong>
+                <span>无需复制 Cookie，浏览器自动附带当前登录态；可多选接口批量发起自动化测试。</span>
+              </div>
+            </li>
+          </ol>
+          <div class="wb-guide-actions">
+            <button id="guide-open-browser" type="button" class="wb-btn wb-btn-primary wb-btn-sm">打开浏览器登录</button>
+            <button id="guide-open-workflows" type="button" class="wb-btn wb-btn-outline wb-btn-sm">去录制操作流程</button>
+          </div>
+        </section>
+
+        <!-- Sniffer Control + Filter Toolbar -->
+        <section class="wb-toolbar" aria-label="接口筛选">
+          <div class="wb-sniffer-row recording">
+            <label class="wb-switch-label">
+              <input type="checkbox" id="recording" class="wb-switch-input">
+              <span class="wb-switch-track" aria-hidden="true"><span class="wb-switch-thumb"></span></span>
+              <strong id="recording-label">自动发现接口</strong>
+            </label>
+            <div class="wb-toolbar-actions">
+              <button id="refresh" type="button" class="wb-btn wb-btn-outline wb-btn-sm" title="刷新当前环境接口列表">刷新</button>
+              <button id="toggle-batch" type="button" class="wb-btn wb-btn-ghost wb-btn-sm" aria-pressed="false" title="批量收藏、删除或批量交给 Agent">批量</button>
+              <button id="clear-unfavorited" type="button" class="wb-btn wb-btn-ghost wb-btn-sm" title="清理当前环境下未收藏的临时接口">清理噪声</button>
+            </div>
+          </div>
+
+          <div class="wb-search-wrap">
+            <span class="wb-search-icon" id="search-icon-slot" aria-hidden="true"></span>
+            <input id="search" class="wb-input wb-search-input" placeholder="搜索名称、站点、路径或说明…" aria-label="搜索接口">
+            <button id="search-clear" type="button" class="wb-search-clear" aria-label="清空搜索" hidden></button>
+          </div>
+
+          <div class="wb-filter-bar">
+            <label class="wb-chip-check" title="仅显示已星标收藏的接口">
+              <input type="checkbox" id="favorites">
+              <span>只看收藏</span>
+            </label>
+            <div id="method-filters" class="wb-method-pills" role="group" aria-label="按请求方法筛选">
+              <button type="button" class="wb-pill active" data-method-filter="ALL" aria-pressed="true">全部</button>
+              <button type="button" class="wb-pill" data-method-filter="GET" aria-pressed="false">GET</button>
+              <button type="button" class="wb-pill" data-method-filter="POST" aria-pressed="false">POST</button>
+              <button type="button" class="wb-pill" data-method-filter="WRITE" aria-pressed="false">PUT/DEL</button>
+            </div>
+            <select id="origin-filter" class="wb-select wb-select-compact" aria-label="按站点筛选" hidden>
+              <option value="">全部站点</option>
+            </select>
+          </div>
+
+          <div class="wb-list-header">
+            <h2>接口目录 <span id="count" class="wb-count tabular-nums">0 个</span></h2>
+            <span class="wb-hint-inline">返回面板自动刷新</span>
+          </div>
+
+          <details id="environments" class="wb-disclosure">
+            <summary>高级 · 多账号环境</summary>
+            <div class="wb-disclosure-body">
+              <p class="wb-muted">默认使用一套全局登录态；同一网站需同时登录多个账号时，可创建独立环境隔离 Cookie 与接口记录。</p>
+              <label class="wb-field">
+                <span>选择浏览器环境</span>
+                <select id="profile" class="wb-select" aria-label="选择浏览器环境">
+                  <option value="managed">默认浏览器</option>
+                </select>
+              </label>
+              <p class="wb-muted">切换后自动打开对应浏览器；新环境需单独登录。</p>
+              <details id="new-environment" class="wb-sub-disclosure">
+                <summary>新建独立环境</summary>
+                <div class="wb-sub-disclosure-body">
+                  <label class="wb-field">
+                    <span>环境名称</span>
+                    <input id="environment-input" class="wb-input" maxlength="64" placeholder="例如：测试账号、公司账号">
+                  </label>
+                  <button id="create-environment" type="button" class="wb-btn wb-btn-outline wb-btn-sm">创建并打开浏览器</button>
+                </div>
+              </details>
+            </div>
           </details>
+        </section>
+
+        <!-- Batch Action Bar (visible only in batch mode) -->
+        <section id="batch-bar" class="wb-batch-bar" hidden aria-label="批量操作">
+          <div class="wb-batch-top">
+            <strong id="batch-summary" class="tabular-nums">已选 0 个接口</strong>
+            <div class="wb-batch-actions">
+              <button id="batch-select-all" type="button" class="wb-btn wb-btn-ghost wb-btn-xs">全选当前</button>
+              <button id="batch-favorite" type="button" class="wb-btn wb-btn-outline wb-btn-xs">批量收藏</button>
+              <button id="batch-handoff-toggle" type="button" class="wb-btn wb-btn-primary wb-btn-xs">交给 Agent</button>
+              <button id="batch-delete" type="button" class="wb-btn wb-btn-danger wb-btn-xs">删除</button>
+            </div>
+          </div>
+          <div id="batch-handoff-panel" class="wb-batch-handoff" hidden>
+            <div id="batch-presets" class="wb-preset-row"></div>
+            <textarea id="batch-objective" class="wb-textarea" rows="2" maxlength="2000" placeholder="说明希望 Agent 使用这些接口完成什么测试或抓取任务…"></textarea>
+            <div class="wb-row-between">
+              <span class="wb-muted">未收藏的接口会自动跳过，仅引用已收藏且可复用接口。</span>
+              <button id="batch-send-agent" type="button" class="wb-btn wb-btn-primary wb-btn-sm">填入当前对话</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- API List -->
+        <div id="list" class="wb-list" role="list"></div>
+
+        <!-- Actionable Empty State -->
+        <div id="empty" class="wb-empty">
+          <div id="empty-icon" class="wb-empty-icon" aria-hidden="true"></div>
+          <strong id="empty-title">还没有记录到接口</strong>
+          <p id="empty-note">保持自动记录开启，在内置浏览器操作网站后刷新。仅打开静态页面可能不会产生可记录请求。</p>
+          <div class="wb-empty-actions">
+            <button id="empty-primary" type="button" class="wb-btn wb-btn-primary wb-btn-sm">打开浏览器去抓包</button>
+            <button id="empty-secondary" type="button" class="wb-btn wb-btn-outline wb-btn-sm" hidden>重置筛选</button>
+          </div>
+        </div>
+        <p id="welcome" class="wb-footnote">点接口查看参数并试发测试，点右侧星标即可一键收藏复用。</p>
+      </section>
+
+      <!-- Detail / Postman-Lite Inspector & Tester View -->
+      <section id="editor" class="wb-editor" hidden>
+        <div class="wb-editor-topbar">
+          <button id="back" type="button" class="wb-btn wb-btn-ghost wb-btn-sm">返回目录</button>
+          <div class="wb-editor-top-right">
+            <span id="seen" class="wb-meta-chip tabular-nums"></span>
+            <button id="copy-curl" type="button" class="wb-btn wb-btn-outline wb-btn-xs" title="复制脱敏 cURL 命令">cURL</button>
+            <button id="copy-fetch" type="button" class="wb-btn wb-btn-outline wb-btn-xs" title="复制脱敏 fetch 代码">fetch</button>
+          </div>
+        </div>
+
+        <div class="wb-endpoint-banner">
+          <div class="wb-endpoint-line">
+            <span id="method" class="wb-method-badge"></span>
+            <span id="detail-path" class="wb-endpoint-path wb-mono"></span>
+          </div>
+          <div class="wb-endpoint-meta">
+            <span id="origin" class="wb-muted wb-mono"></span>
+            <span id="auth-pill" class="wb-status-pill" data-tone="ok"></span>
+          </div>
+          <p id="request-note" class="wb-readiness-note"></p>
+        </div>
+
+        <!-- Card 1: Definition & Favorite -->
+        <section class="wb-card">
+          <div class="wb-card-head">
+            <h2>基本信息与收藏</h2>
+            <button id="quick-favorite-btn" type="button" class="wb-btn wb-btn-outline wb-btn-xs" hidden>一键收藏启用</button>
+          </div>
+          <label class="wb-field">
+            <span>接口名称</span>
+            <input id="name" class="wb-input" maxlength="200">
+          </label>
+          <label class="wb-field">
+            <span>用途说明（供团队与 Agent 理解）</span>
+            <textarea id="description" class="wb-textarea" rows="2" maxlength="2000" placeholder="例如：分页查询订单，支持按状态筛选"></textarea>
+          </label>
+          <div class="wb-save-row">
+            <label class="wb-check-inline">
+              <input id="favorite" type="checkbox">
+              <span>收藏，允许复用</span>
+            </label>
+            <button id="save" type="button" class="wb-btn wb-btn-primary wb-btn-sm">保存定义</button>
+          </div>
+        </section>
+
+        <!-- Card 2: Postman-Lite Quick Tester -->
+        <section class="wb-card wb-tester-card" aria-label="接口调试与试发">
+          <div class="wb-card-head">
+            <h2>快速调试与参数覆写</h2>
+            <span id="override-badge" class="wb-status-pill" data-tone="info" hidden>已启用临时覆写</span>
+          </div>
+
+          <label class="wb-field">
+            <span>请求地址</span>
+            <input id="url" class="wb-input wb-mono">
+          </label>
+
+          <div class="wb-subtabs" role="tablist" aria-label="请求参数分组">
+            <button type="button" class="wb-subtab active" data-req-tab="query" aria-selected="true">Query 参数 <span id="query-count" class="wb-tab-badge tabular-nums">0</span></button>
+            <button type="button" class="wb-subtab" data-req-tab="body" aria-selected="false">Body 请求体</button>
+            <button type="button" class="wb-subtab" data-req-tab="headers" aria-selected="false">请求头 <span id="headers-count" class="wb-tab-badge tabular-nums">0</span></button>
+          </div>
+
+          <!-- Query Params Panel -->
+          <div id="req-pane-query" class="wb-req-pane">
+            <div class="wb-pane-hint-row">
+              <span class="wb-muted">修改普通参数可直接作为临时覆写试发，或同步保存到定义。</span>
+              <div class="wb-row-tight">
+                <button id="add-query-param" type="button" class="wb-btn wb-btn-ghost wb-btn-xs">+ 参数</button>
+                <button id="sync-query-url" type="button" class="wb-btn wb-btn-ghost wb-btn-xs" title="将当前 Query 参数写回上方请求地址">写入地址</button>
+              </div>
+            </div>
+            <div id="query-rows" class="wb-kv-list"></div>
+          </div>
+
+          <!-- Body Panel -->
+          <div id="req-pane-body" class="wb-req-pane" hidden>
+            <div class="wb-pane-hint-row">
+              <span id="body-hint" class="wb-muted">JSON / 表单请求体；认证字段请保留 [REDACTED]。</span>
+              <button id="format-body" type="button" class="wb-btn wb-btn-ghost wb-btn-xs">格式化 JSON</button>
+            </div>
+            <textarea id="body" class="wb-textarea wb-mono" rows="5" placeholder="留空保留原请求体；输入 null 清空" aria-label="请求体 JSON"></textarea>
+            <p id="body-error" class="wb-inline-error" hidden></p>
+          </div>
+
+          <!-- Headers Panel -->
+          <div id="req-pane-headers" class="wb-req-pane" hidden>
+            <p id="headers-auth-note" class="wb-muted">认证字段显示为 [REDACTED]，由浏览器自动附带，请保留占位符。</p>
+            <textarea id="headers" class="wb-textarea wb-mono" rows="5" aria-label="请求头 JSON"></textarea>
+          </div>
+
+          <!-- Send Test Bar -->
+          <div class="wb-test-actions">
+            <button id="call" type="button" class="wb-btn wb-btn-primary wb-btn-sm">调用已保存接口</button>
+            <button id="fav-and-call" type="button" class="wb-btn wb-btn-outline wb-btn-sm" hidden>收藏并试发</button>
+            <button id="reset-overrides" type="button" class="wb-btn wb-btn-ghost wb-btn-xs" hidden>重置覆写</button>
+          </div>
+          <p class="wb-muted wb-tight-note">手动试发会携带当前浏览器登录态真实请求目标站点。</p>
+
+          <!-- Structured Response Viewer -->
+          <div class="wb-response-box">
+            <div class="wb-response-head">
+              <div class="wb-response-meta">
+                <span id="resp-status" class="wb-status-pill" data-tone="muted">未调用</span>
+                <span id="resp-time" class="wb-meta-chip tabular-nums" hidden></span>
+                <span id="resp-size" class="wb-meta-chip tabular-nums" hidden></span>
+                <span id="resp-truncated" class="wb-status-pill" data-tone="warn" hidden>响应已截断</span>
+              </div>
+              <div class="wb-row-tight">
+                <button id="resp-view-toggle" type="button" class="wb-btn wb-btn-ghost wb-btn-xs" hidden>完整回执</button>
+                <button id="copy-response" type="button" class="wb-btn wb-btn-ghost wb-btn-xs" hidden>复制</button>
+              </div>
+            </div>
+            <pre id="result" class="wb-pre" tabindex="0" aria-label="调用结果">尚未调用接口。</pre>
+          </div>
+        </section>
+
+        <!-- Card 3: Agent Handoff with Scenario Presets -->
+        <section class="wb-card handoff">
+          <div class="wb-card-head">
+            <h2>交给 Agent 执行测试或抓取</h2>
+          </div>
+          <div id="api-presets" class="wb-preset-row" aria-label="快捷场景模板"></div>
+          <label for="objective" class="wb-field">
+            <span>希望 Agent 完成什么？</span>
+            <textarea id="objective" class="wb-textarea" rows="3" maxlength="2000" placeholder="可点击上方快捷模板，或描述具体目标，例如：查询第 2 页订单并返回总数"></textarea>
+          </label>
+          <div class="wb-handoff-footer">
+            <button id="agent" type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-variant="primary">填入当前对话</button>
+            <p id="agent-note" class="wb-muted">填入接口引用和任务目标，保留原草稿；由你确认后发送。</p>
+          </div>
+        </section>
+
+        <!-- Advanced: Code Export & Delete -->
+        <details id="advanced" class="wb-disclosure">
+          <summary>高级 · 代码片段导出与删除</summary>
+          <div class="wb-disclosure-body">
+            <div class="wb-row-between">
+              <span class="wb-muted">导出的代码已脱敏，不含 Cookie 明文。</span>
+              <div class="wb-row-tight">
+                <button id="preview-curl" type="button" class="wb-btn wb-btn-ghost wb-btn-xs">预览 cURL</button>
+                <button id="preview-fetch" type="button" class="wb-btn wb-btn-ghost wb-btn-xs">预览 fetch</button>
+              </div>
+            </div>
+            <pre id="snippet-preview" class="wb-pre" hidden></pre>
+            <div class="wb-danger-zone">
+              <span class="wb-muted">删除记录不会影响浏览器登录态。</span>
+              <button id="delete" type="button" class="wb-btn wb-btn-danger wb-btn-sm quiet">删除接口记录</button>
+            </div>
+          </div>
         </details>
       </section>
-      <div id="list"></div>
-      <div id="empty" class="empty"><strong id="empty-title">还没有记录到接口</strong><p id="empty-note">保持自动记录开启，在内置浏览器操作网站后刷新。仅打开页面可能不会产生可记录请求。</p></div>
-      <p id="welcome" class="muted footnote">选择一个接口，查看详情、收藏或交给 Agent 使用。</p>
-    </section>
-    <section id="editor" hidden>
-      <div class="row between"><button id="back" class="cotree-button quiet">返回目录</button><span id="seen" class="muted"></span></div>
-      <div class="detail-heading"><span id="method" class="badge"></span><span id="origin" class="muted"></span></div>
-      <label>接口名称<input id="name" class="cotree-input" maxlength="200"></label>
-      <label>用途说明<textarea id="description" class="cotree-textarea" rows="2" maxlength="2000" placeholder="例如：查询订单列表，可按日期筛选"></textarea></label>
-      <div class="row between save-row"><label class="check"><input id="favorite" type="checkbox">收藏，允许复用</label><button id="save" class="cotree-button">保存定义</button></div>
-      <p id="request-note" class="muted compact"></p>
-      <section class="handoff">
-        <h2>交给 Agent 使用</h2>
-        <label for="objective">希望 Agent 完成什么？</label>
-        <textarea id="objective" class="cotree-textarea" rows="3" maxlength="2000" placeholder="例如：查询最近 7 天订单，按状态汇总"></textarea>
-        <button id="agent" class="cotree-button" data-variant="primary">填入当前对话</button>
-        <p id="agent-note" class="muted compact">填入接口引用和任务目标，保留原草稿；由你确认后发送。</p>
-      </section>
-      <details id="advanced"><summary>高级 · 请求参数与手动调用</summary>
-        <label>请求地址<input id="url" class="cotree-input cotree-mono"></label>
-        <p class="muted">认证字段显示为 [REDACTED]，请保留占位符。</p>
-        <label>请求头 · JSON<textarea id="headers" class="cotree-textarea cotree-mono" rows="5"></textarea></label>
-        <label>请求体 · JSON<textarea id="body" class="cotree-textarea cotree-mono" rows="5" placeholder="留空保留原请求体；输入 null 清空"></textarea></label>
-        <p class="muted compact">修改后请先保存。手动调用会真实访问网站。</p>
-        <button id="call" class="cotree-button">调用已保存接口</button>
-        <pre id="result" tabindex="0" aria-label="调用结果">尚未调用接口。</pre>
-        <button id="delete" class="cotree-button quiet">删除接口记录</button>
-      </details>
-    </section>
     </div>
   </main>
   <script type="module" src="app.js"></script>
-</body></html>
+</body>
+</html>

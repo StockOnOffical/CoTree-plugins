@@ -1,0 +1,183 @@
+/* ============================================================================
+ * Browser API Workbench · CoTree Focus × ReUI (base-nova neutral) Design Tokens
+ * Light & Dark parity, WCAG >= 4.5:1 contrast, zero layout transitions
+ * ============================================================================ */
+
+:root,
+[data-cotree-ui="cotree.plugin-ui.v1"] {
+  color-scheme: light;
+
+  --wb-font-sans: "Microsoft YaHei UI", "PingFang SC", "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --wb-font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Menlo, Consolas, ui-monospace, monospace;
+
+  /* Surface ladder (aligned with CoTree Desktop & ReUI base-nova) */
+  --wb-canvas: #ffffff;
+  --wb-surface: #ffffff;
+  --wb-surface-subtle: #f6f6f7;
+  --wb-surface-inset: #f0f1f3;
+  --wb-surface-hover: rgba(24, 24, 27, 0.045);
+  --wb-surface-active: rgba(24, 24, 27, 0.08);
+  --wb-code-bg: #f8f9fa;
+
+  /* Hairline strokes */
+  --wb-border: #e4e4e7;
+  --wb-border-subtle: #ededf0;
+  --wb-border-strong: #d4d4d8;
+
+  /* Text ladder (all >= 4.5:1 on white) */
+  --wb-text: #18181b;
+  --wb-text-secondary: #52525b;
+  --wb-text-muted: #63636e;
+  --wb-text-placeholder: #71717a;
+
+  /* Primary interactive surface (neutral ink) */
+  --wb-primary: #18181b;
+  --wb-primary-hover: #27272a;
+  --wb-primary-fg: #fafafa;
+
+  /* Accent (focus ring, active tab, selection) */
+  --wb-accent: #4f46e5;
+  --wb-accent-hover: #4338ca;
+  --wb-accent-soft: rgba(79, 70, 229, 0.085);
+  --wb-accent-border: rgba(79, 70, 229, 0.24);
+  --wb-accent-fg: #3730a3;
+
+  /* Status pairs */
+  --wb-ok-bg: rgba(16, 185, 129, 0.10);
+  --wb-ok-border: rgba(5, 150, 105, 0.24);
+  --wb-ok-fg: #065f46;
+  --wb-ok-dot: #10b981;
+
+  --wb-info-bg: rgba(37, 99, 235, 0.09);
+  --wb-info-border: rgba(37, 99, 235, 0.22);
+  --wb-info-fg: #1d4ed8;
+  --wb-info-dot: #2563eb;
+
+  --wb-warn-bg: rgba(217, 119, 6, 0.10);
+  --wb-warn-border: rgba(180, 83, 9, 0.24);
+  --wb-warn-fg: #92400e;
+  --wb-warn-dot: #d97706;
+
+  --wb-err-bg: rgba(220, 38, 38, 0.09);
+  --wb-err-border: rgba(185, 28, 28, 0.24);
+  --wb-err-fg: #991b1b;
+  --wb-err-dot: #dc2626;
+
+  --wb-star-fg: #b45309;
+  --wb-star-bg: rgba(245, 158, 11, 0.12);
+  --wb-star-border: rgba(217, 119, 6, 0.28);
+
+  /* HTTP Method badges */
+  --wb-m-get-bg: rgba(16, 185, 129, 0.11);
+  --wb-m-get-fg: #065f46;
+  --wb-m-get-border: rgba(5, 150, 105, 0.22);
+
+  --wb-m-post-bg: rgba(37, 99, 235, 0.10);
+  --wb-m-post-fg: #1d4ed8;
+  --wb-m-post-border: rgba(37, 99, 235, 0.22);
+
+  --wb-m-put-bg: rgba(217, 119, 6, 0.11);
+  --wb-m-put-fg: #92400e;
+  --wb-m-put-border: rgba(180, 83, 9, 0.24);
+
+  --wb-m-del-bg: rgba(220, 38, 38, 0.10);
+  --wb-m-del-fg: #991b1b;
+  --wb-m-del-border: rgba(185, 28, 28, 0.22);
+
+  --wb-m-other-bg: rgba(82, 82, 91, 0.09);
+  --wb-m-other-fg: #3f3f46;
+  --wb-m-other-border: rgba(82, 82, 91, 0.20);
+
+  /* Radii & control metrics */
+  --wb-r-sm: 6px;
+  --wb-r-md: 8px;
+  --wb-r-lg: 10px;
+  --wb-ctrl-h: 30px;
+  --wb-ctrl-h-sm: 26px;
+  --wb-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --wb-shadow-sticky: 0 4px 12px -4px rgba(9, 9, 11, 0.08);
+}
+
+:root[data-theme="dark"],
+[data-theme="dark"][data-cotree-ui="cotree.plugin-ui.v1"],
+[data-theme="dark"] [data-cotree-ui="cotree.plugin-ui.v1"] {
+  color-scheme: dark;
+
+  --wb-canvas: #18191c;
+  --wb-surface: #1e1f24;
+  --wb-surface-subtle: #23252b;
+  --wb-surface-inset: #141518;
+  --wb-surface-hover: rgba(255, 255, 255, 0.055);
+  --wb-surface-active: rgba(255, 255, 255, 0.095);
+  --wb-code-bg: #15161a;
+
+  --wb-border: rgba(255, 255, 255, 0.105);
+  --wb-border-subtle: rgba(255, 255, 255, 0.065);
+  --wb-border-strong: rgba(255, 255, 255, 0.18);
+
+  --wb-text: #eceef2;
+  --wb-text-secondary: #b7bdc9;
+  --wb-text-muted: #9198a8;
+  --wb-text-placeholder: #7a8192;
+
+  --wb-primary: #eceef2;
+  --wb-primary-hover: #ffffff;
+  --wb-primary-fg: #18181b;
+
+  --wb-accent: #8f96ff;
+  --wb-accent-hover: #a5abff;
+  --wb-accent-soft: rgba(143, 150, 255, 0.15);
+  --wb-accent-border: rgba(143, 150, 255, 0.30);
+  --wb-accent-fg: #c7cbff;
+
+  --wb-ok-bg: rgba(52, 211, 153, 0.13);
+  --wb-ok-border: rgba(52, 211, 153, 0.28);
+  --wb-ok-fg: #6ee7b7;
+  --wb-ok-dot: #34d399;
+
+  --wb-info-bg: rgba(96, 165, 250, 0.14);
+  --wb-info-border: rgba(96, 165, 250, 0.28);
+  --wb-info-fg: #93c5fd;
+  --wb-info-dot: #60a5fa;
+
+  --wb-warn-bg: rgba(251, 191, 36, 0.13);
+  --wb-warn-border: rgba(251, 191, 36, 0.28);
+  --wb-warn-fg: #fcd34d;
+  --wb-warn-dot: #f59e0b;
+
+  --wb-err-bg: rgba(248, 113, 113, 0.14);
+  --wb-err-border: rgba(248, 113, 113, 0.28);
+  --wb-err-fg: #fca5a5;
+  --wb-err-dot: #f87171;
+
+  --wb-star-fg: #fcd34d;
+  --wb-star-bg: rgba(251, 191, 36, 0.14);
+  --wb-star-border: rgba(251, 191, 36, 0.30);
+
+  --wb-m-get-bg: rgba(52, 211, 153, 0.14);
+  --wb-m-get-fg: #6ee7b7;
+  --wb-m-get-border: rgba(52, 211, 153, 0.26);
+
+  --wb-m-post-bg: rgba(96, 165, 250, 0.15);
+  --wb-m-post-fg: #93c5fd;
+  --wb-m-post-border: rgba(96, 165, 250, 0.28);
+
+  --wb-m-put-bg: rgba(251, 191, 36, 0.14);
+  --wb-m-put-fg: #fcd34d;
+  --wb-m-put-border: rgba(251, 191, 36, 0.28);
+
+  --wb-m-del-bg: rgba(248, 113, 113, 0.15);
+  --wb-m-del-fg: #fca5a5;
+  --wb-m-del-border: rgba(248, 113, 113, 0.28);
+
+  --wb-m-other-bg: rgba(161, 161, 170, 0.14);
+  --wb-m-other-fg: #d4d4d8;
+  --wb-m-other-border: rgba(161, 161, 170, 0.24);
+
+  --wb-shadow-sticky: 0 4px 14px -4px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-density="compact"] {
+  --wb-ctrl-h: 28px;
+  --wb-ctrl-h-sm: 24px;
+}

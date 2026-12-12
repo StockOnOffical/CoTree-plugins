@@ -2,8 +2,8 @@
   "manifestVersion": 3,
   "id": "cotree.browser-api",
   "name": "浏览器 API 工作台",
-  "version": "1.1.5",
-  "description": "录制内置浏览器操作，按步骤整理 API 固定样本，附加到对话并由 Agent 按新目标复刻。",
+  "version": "1.2.0",
+  "description": "快速抓取内置浏览器 API、一键调试与导出脱敏代码，录制网页操作流程并交给 Agent 执行自动化测试或数据抓取。",
   "minKernelVersion": "0.1.0",
   "entry": "index.mjs",
   "execution": {
@@ -214,6 +214,7 @@
               "get",
               "update",
               "delete",
+              "clear",
               "call",
               "receipt",
               "capture.targets",
