@@ -661,6 +661,7 @@ export function buildClaudeSpawnArgs(mode: "interactive" | "oneshot", input: {
   reasoningEffort?: string;
   approvalPolicy?: string;
   resumeSessionId?: string;
+  mcpConfigJson?: string;
   extraArgs?: string[];
 }): string[] {
   const args = ["-p", "--output-format", "stream-json", "--verbose"];
@@ -679,6 +680,9 @@ export function buildClaudeSpawnArgs(mode: "interactive" | "oneshot", input: {
   }
   if (input.resumeSessionId) {
     args.push("--resume", input.resumeSessionId);
+  }
+  if (input.mcpConfigJson) {
+    args.push("--mcp-config", input.mcpConfigJson);
   }
   if (input.extraArgs?.length) {
     args.push(...input.extraArgs);

@@ -13,6 +13,7 @@
         <div class="cli-row cli-between rail-title-row">
           <h2 class="rail-heading">外部 CLI</h2>
           <div class="cli-row">
+            <button id="btn-new-room" type="button" class="reui-icon-btn" title="创建多 CLI 自治协作房间 (Peer Room)" aria-label="创建协作房间"></button>
             <button id="btn-import-native" type="button" class="reui-icon-btn" title="从本机 Codex / ACP 导入已有历史会话" aria-label="导入本机历史会话"></button>
             <button id="refresh" type="button" class="reui-icon-btn" title="刷新会话与模型目录" aria-label="刷新状态"></button>
             <button id="toggle-new" type="button" class="cotree-button compact-btn" data-variant="primary"></button>
@@ -40,11 +41,22 @@
         <div id="rail-notice" class="notice" role="status" aria-live="polite"></div>
       </div>
 
+      <div id="rail-rooms" class="rooms-strip" hidden aria-label="自治协作房间"></div>
       <div id="rail-list" class="rail-list" role="list"></div>
       <div id="rail-empty" class="empty-box" hidden>
         <p class="cli-muted">没有匹配的托管 CLI 会话</p>
       </div>
     </aside>
+
+    <div
+      id="rail-resizer"
+      class="rail-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整会话列表宽度"
+      title="拖动调整宽度，双击恢复默认"
+      tabindex="0"
+    ></div>
 
     <section class="canvas">
       <div id="canvas-empty" class="canvas-empty">
@@ -266,10 +278,17 @@
         <label>工作目录 (相对路径)
           <input id="new-cwd" class="cotree-input cli-mono" value="." placeholder=".">
         </label>
-        <label>会话标签 (可选)
-          <input id="new-label" class="cotree-input" placeholder="例如：核心重构">
+        <label>工作区隔离
+          <select id="new-isolation" class="cotree-select">
+            <option value="shared" selected>共享当前目录 (Shared)</option>
+            <option value="worktree">独立 Git Worktree (外部隔离)</option>
+          </select>
         </label>
       </div>
+
+      <label>会话标签 (可选)
+        <input id="new-label" class="cotree-input" placeholder="例如：核心重构">
+      </label>
 
       <div class="model-picker-block">
         <div class="cli-row cli-between">
@@ -350,6 +369,117 @@
       <div class="cli-row cli-end">
         <button id="import-refresh" type="button" class="cotree-button"></button>
         <button id="import-cancel" type="button" class="cotree-button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Peer Room Modal (v0.10.0) -->
+  <div id="room-modal" class="modal-backdrop" hidden>
+    <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="room-modal-title">
+      <div class="cli-row cli-between">
+        <h3 id="room-modal-title">新建多 CLI 自治协作房间 (Peer Room)</h3>
+        <button id="room-modal-close" type="button" class="reui-icon-btn" aria-label="关闭"></button>
+      </div>
+      <p class="cli-muted">多个外部 CLI 在插件内直接互传消息与互审返修，无需 CoTree 主模型中转。Claude / Codex / ACP 自动启用原生 MCP 工具直连，Antigravity 等自动降级为信封协议。</p>
+
+      <div class="drawer-grid-2">
+        <label>房间名称
+          <input id="room-title" class="cotree-input" maxlength="128" placeholder="例如：Auth 重构与审查">
+        </label>
+        <label>协作预设
+          <select id="room-preset" class="cotree-select">
+            <option value="dev_review" selected>实现 ⇄ 审查 (dev_review)</option>
+            <option value="dev_test_fix">实现 ⇄ 测试 (dev_test_fix)</option>
+            <option value="debate">多方轮流讨论 (debate)</option>
+            <option value="mesh">自由点对点 (mesh)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="drawer-grid-2">
+        <label>最大互传跳数 (maxHops)
+          <input id="room-max-hops" class="cotree-input" type="number" min="1" max="32" value="8">
+        </label>
+        <label>成员 A 隔离方式
+          <select id="room-a-isolation" class="cotree-select">
+            <option value="shared" selected>共享目录</option>
+            <option value="worktree">独立 Git Worktree</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="field-group">
+        <span class="field-caption">成员 A（主执行 / 可写）</span>
+        <div class="room-member-row-grid">
+          <input id="room-a-alias" class="cotree-input" value="dev" placeholder="别名">
+          <select id="room-a-engine" class="cotree-select">
+            <option value="claude">Claude Code</option>
+            <option value="codex" selected>Codex CLI</option>
+            <option value="antigravity">Antigravity (agy)</option>
+            <option value="gemini">Gemini CLI</option>
+            <option value="opencode">OpenCode (ACP)</option>
+            <option value="qwen">Qwen Code (ACP)</option>
+            <option value="kiro">Kiro (ACP)</option>
+            <option value="goose">Goose (ACP)</option>
+            <option value="acp">Custom ACP</option>
+          </select>
+          <input id="room-a-role" class="cotree-input" value="developer" placeholder="角色">
+          <label class="cli-row"><input id="room-a-write" type="checkbox" checked> 可写</label>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <span class="field-caption">成员 B（审查 / 测试 / 同伴）</span>
+        <div class="room-member-row-grid">
+          <input id="room-b-alias" class="cotree-input" value="reviewer" placeholder="别名">
+          <select id="room-b-engine" class="cotree-select">
+            <option value="claude" selected>Claude Code</option>
+            <option value="codex">Codex CLI</option>
+            <option value="antigravity">Antigravity (agy)</option>
+            <option value="gemini">Gemini CLI</option>
+            <option value="opencode">OpenCode (ACP)</option>
+            <option value="qwen">Qwen Code (ACP)</option>
+            <option value="kiro">Kiro (ACP)</option>
+            <option value="goose">Goose (ACP)</option>
+            <option value="acp">Custom ACP</option>
+          </select>
+          <input id="room-b-role" class="cotree-input" value="reviewer" placeholder="角色">
+          <label class="cli-row"><input id="room-b-write" type="checkbox"> 可写</label>
+        </div>
+      </div>
+
+      <label>初始启动任务（发给成员 A）
+        <textarea id="room-kickoff" class="cotree-textarea" rows="3" maxlength="8000" placeholder="输入交给成员 A 启动的任务目标…"></textarea>
+      </label>
+
+      <div id="room-modal-status" class="notice" role="status" aria-live="polite"></div>
+      <div class="cli-row cli-end">
+        <button id="room-modal-cancel" type="button" class="cotree-button">取消</button>
+        <button id="room-modal-submit" type="button" class="cotree-button" data-variant="primary">创建并启动协作</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Peer Room Feed Modal (v0.10.0) -->
+  <div id="room-feed-modal" class="modal-backdrop" hidden>
+    <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="room-feed-title">
+      <div class="cli-row cli-between">
+        <h3 id="room-feed-title">协作房间消息流</h3>
+        <button id="room-feed-close" type="button" class="reui-icon-btn" aria-label="关闭"></button>
+      </div>
+      <div id="room-feed-meta" class="cli-muted"></div>
+      <div id="room-feed-list" class="room-feed-list"></div>
+      <div class="drawer-grid-2">
+        <select id="room-feed-to" class="cotree-select" aria-label="发送给成员"></select>
+        <div class="cli-row">
+          <input id="room-feed-input" class="cotree-input" placeholder="以人工身份向房间成员插话…" maxlength="4000">
+          <button id="room-feed-send" type="button" class="cotree-button compact-btn" data-variant="primary">发送</button>
+        </div>
+      </div>
+      <div class="cli-row cli-end">
+        <button id="room-feed-toggle-pause" type="button" class="cotree-button">暂停</button>
+        <button id="room-feed-stop-close" type="button" class="cotree-button">停组并关闭</button>
+        <button id="room-feed-cancel" type="button" class="cotree-button">关闭窗口</button>
       </div>
     </div>
   </div>

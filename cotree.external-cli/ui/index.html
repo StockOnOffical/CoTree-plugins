@@ -10,21 +10,29 @@
   <!-- Page 1: Managed CLI Sessions List -->
   <div id="sidecar-list-view" class="sidecar-page">
     <header class="sidecar-header">
-      <div class="cli-row cli-between">
-        <div class="cli-row">
+      <div class="cli-row cli-between sidecar-header-top">
+        <div class="cli-row sidecar-title-cluster">
           <h1>外部 CLI</h1>
           <span id="live-counter" class="cli-pill idle">0 活跃</span>
+          <div id="sidecar-workspace" class="workspace-context-bar" hidden></div>
         </div>
-        <div class="cli-row">
+        <div class="cli-row sidecar-header-actions">
           <button id="btn-notify" type="button" class="reui-icon-btn" title="切换提醒模式" aria-label="切换提醒模式"></button>
           <button id="refresh" type="button" class="reui-icon-btn" title="刷新状态与模型" aria-label="刷新状态"></button>
-          <button id="open-transcript" type="button" class="cotree-button compact-btn" data-variant="primary"></button>
+          <button id="open-transcript" type="button" class="reui-icon-btn" title="打开全屏会话视图" aria-label="打开全屏会话视图"></button>
+          <button id="btn-toggle-launcher" type="button" class="cotree-button compact-btn" data-variant="primary" aria-expanded="false" aria-controls="launcher"></button>
         </div>
       </div>
-      <div id="sidecar-workspace" class="workspace-context-bar" hidden></div>
       <div id="engines" class="engine-status-strip" aria-label="引擎状态"></div>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
     </header>
+
+    <nav class="reui-tabs-line sidecar-filters" aria-label="会话筛选" role="tablist">
+      <button type="button" class="tab-btn active" data-filter="all" role="tab" aria-selected="true">全部 <span id="cnt-all" class="seg-count tabular-nums">0</span></button>
+      <button type="button" class="tab-btn" data-filter="active" role="tab" aria-selected="false">活跃 <span id="cnt-active" class="seg-count tabular-nums">0</span></button>
+      <button type="button" class="tab-btn" data-filter="intervention" role="tab" aria-selected="false">待审批 <span id="cnt-int" class="seg-count tabular-nums">0</span></button>
+      <button type="button" class="tab-btn" data-filter="history" role="tab" aria-selected="false">历史 <span id="cnt-hist" class="seg-count tabular-nums">0</span></button>
+    </nav>
 
     <main class="sidecar-main">
       <section id="approvals-banner" class="approvals-banner" hidden>
@@ -77,9 +85,17 @@
             </label>
           </div>
 
-          <label>会话标签 (可选)
-            <input id="start-label" class="cotree-input" maxlength="128" placeholder="例如：后端联调">
-          </label>
+          <div class="form-row-2">
+            <label>工作区隔离
+              <select id="start-isolation" class="cotree-select">
+                <option value="shared" selected>共享当前目录</option>
+                <option value="worktree">独立 Git Worktree</option>
+              </select>
+            </label>
+            <label>会话标签 (可选)
+              <input id="start-label" class="cotree-input" maxlength="128" placeholder="例如：后端联调">
+            </label>
+          </div>
 
           <div class="model-picker-block">
             <div class="cli-row cli-between">
@@ -113,19 +129,15 @@
         </div>
       </details>
 
-      <section class="reui-segmented sidecar-filters" aria-label="会话筛选" role="tablist">
-        <button type="button" class="tab-btn active" data-filter="all" role="tab" aria-selected="true">全部 <span id="cnt-all" class="seg-count tabular-nums">0</span></button>
-        <button type="button" class="tab-btn" data-filter="active" role="tab" aria-selected="false">活跃 <span id="cnt-active" class="seg-count tabular-nums">0</span></button>
-        <button type="button" class="tab-btn" data-filter="intervention" role="tab" aria-selected="false">待审批 <span id="cnt-int" class="seg-count tabular-nums">0</span></button>
-        <button type="button" class="tab-btn" data-filter="history" role="tab" aria-selected="false">历史 <span id="cnt-hist" class="seg-count tabular-nums">0</span></button>
-      </section>
+      <section id="sidecar-rooms" class="rooms-strip" hidden aria-label="自治协作房间"></section>
 
-      <section id="session-list" class="session-list"></section>
+      <section id="session-list" class="session-list" data-slot="frame" hidden></section>
 
       <div id="session-empty" class="empty-box" hidden>
         <span id="empty-icon" class="empty-icon-wrap"></span>
         <strong>暂无托管 CLI 会话</strong>
-        <p class="cli-muted">由 CoTree 对话自动派发，或点击上方「启动外部 Agent CLI」手动创建，也可在全屏视图导入本机原生线程。</p>
+        <p class="cli-muted">由 CoTree 对话自动派发，或手动新建外部 CLI 会话。</p>
+        <button id="empty-new-btn" type="button" class="cotree-button compact-btn" data-variant="primary"></button>
       </div>
     </main>
   </div>
@@ -303,6 +315,23 @@
       <div class="modal-footer">
         <button id="detail-handoff-cancel" type="button" class="cotree-button" data-variant="ghost">取消</button>
         <button id="detail-handoff-submit" type="button" class="cotree-button" data-variant="primary">立即交接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sidecar Room Feed Modal -->
+  <div id="sidecar-room-feed-modal" class="modal-backdrop" hidden>
+    <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="sidecar-room-feed-title">
+      <div class="modal-header">
+        <strong id="sidecar-room-feed-title">协作房间消息流</strong>
+        <button id="sidecar-room-feed-close" type="button" class="reui-icon-btn" aria-label="关闭"></button>
+      </div>
+      <div class="modal-body">
+        <div id="sidecar-room-feed-meta" class="cli-muted"></div>
+        <div id="sidecar-room-feed-list" class="room-feed-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="sidecar-room-feed-done" type="button" class="cotree-button">关闭</button>
       </div>
     </div>
   </div>

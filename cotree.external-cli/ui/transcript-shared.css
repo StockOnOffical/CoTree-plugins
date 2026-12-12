@@ -377,8 +377,9 @@
   transition: background-color 150ms, color 150ms;
 }
 .cli-local-link:hover {
-  background: var(--ext-accent);
-  color: #ffffff;
+  background: var(--ext-primary);
+  border-color: var(--ext-primary);
+  color: var(--ext-primary-fg);
 }
 
 .cli-md a {
@@ -1394,10 +1395,11 @@
   transition: background-color 150ms, opacity 150ms, transform 150ms;
 }
 .composer-send-circle {
-  background: var(--ext-accent);
+  background: var(--ext-primary);
+  color: var(--ext-primary-fg);
 }
 .composer-send-circle:hover:not(:disabled) {
-  background: var(--ext-accent-hover);
+  background: var(--ext-primary-hover);
 }
 .composer-send-circle:active:not(:disabled),
 .composer-stop-circle:active:not(:disabled) {
@@ -1492,3 +1494,239 @@
   border-radius: 10px;
 }
 
+
+
+/* ============================================================================
+ * Peer Rooms (v0.10.0) — ReUI Frame & Calm Operational Peer Cards
+ * ============================================================================ */
+
+.rooms-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+}
+
+.rooms-strip[hidden] {
+  display: none;
+}
+
+.rail .rooms-strip {
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--ext-border-subtle);
+}
+
+.rooms-strip-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ext-text-muted);
+  gap: 5px;
+}
+
+.room-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--ext-radius-md);
+  border: 1px solid var(--ext-border);
+  background: var(--ext-bg-card);
+}
+
+.room-card.status-active {
+  border-color: var(--ext-run-border);
+}
+
+.room-card.status-paused {
+  border-color: var(--ext-warn-border);
+}
+
+.room-card.status-tripped {
+  border-color: var(--ext-err-border);
+}
+
+.room-card-top {
+  gap: 6px;
+}
+
+.room-card-title-wrap {
+  min-width: 0;
+  gap: 6px;
+  flex: 1;
+}
+
+.room-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ext-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-pill {
+  height: 18px;
+  font-size: 11px;
+  padding: 0 5px;
+  flex-shrink: 0;
+}
+
+.room-hop-badge {
+  font-size: 11px;
+  font-family: var(--ext-font-mono);
+  color: var(--ext-text-muted);
+  padding: 1px 6px;
+  border-radius: var(--ext-radius-sm);
+  border: 1px solid var(--ext-border-subtle);
+  background: var(--ext-bg-subtle);
+  flex-shrink: 0;
+}
+
+.room-members-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.room-member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  border-radius: var(--ext-radius-sm);
+  border: 1px solid var(--ext-border);
+  background: var(--ext-bg-subtle);
+  color: var(--ext-text-secondary);
+  cursor: pointer;
+  transition: background-color 150ms, border-color 150ms, color 150ms;
+}
+
+.room-member-chip:hover,
+.room-member-chip.active {
+  border-color: var(--ext-border-strong);
+  background: var(--ext-bg-active);
+  color: var(--ext-text);
+}
+
+.room-member-transport {
+  font-size: 10px;
+  color: var(--ext-text-muted);
+  text-transform: uppercase;
+}
+
+.room-card-actions {
+  gap: 6px;
+  padding-top: 2px;
+  border-top: 1px solid var(--ext-border-subtle);
+}
+
+.room-card-meta {
+  font-size: 11px;
+  color: var(--ext-text-muted);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-btn-group {
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.danger-link-btn {
+  color: var(--ext-err-fg);
+}
+
+.peer-msg-card {
+  border: 1px solid var(--ext-border);
+  background: var(--ext-bg-subtle);
+  border-radius: var(--ext-radius-md);
+  padding: 9px 11px;
+  margin: 4px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.peer-msg-card.is-inbound {
+  border-color: var(--ext-accent-border);
+  background: var(--ext-accent-soft);
+}
+
+.peer-msg-card.is-outbound {
+  border-color: var(--ext-border);
+  background: var(--ext-bg-card);
+}
+
+.peer-msg-head {
+  font-size: 11.5px;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.peer-msg-head .mini-link-btn {
+  margin-left: auto;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.peer-msg-body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ext-text);
+}
+
+.room-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.peer-feed-item {
+  border: 1px solid var(--ext-border);
+  background: var(--ext-bg-card);
+  border-radius: var(--ext-radius-md);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.peer-feed-head {
+  font-size: 11.5px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.peer-feed-route {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.peer-feed-body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.room-member-row-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 0.9fr auto;
+  gap: 6px;
+  align-items: center;
+}

@@ -1,4 +1,3 @@
-import { buildPluginToolName } from "@cotree/plugin-sdk";
 import { PLUGIN_ID, PLUGIN_RESOURCE_QUOTAS, PLUGIN_VERSION, SERVICE_ID } from "./shared.js";
 
 const str = { type: "string", minLength: 1, maxLength: 16_000 };
@@ -12,55 +11,77 @@ const schema = (properties: Record<string, unknown>, required: string[] = []) =>
 
 const engineProp = {
   type: "string",
-  enum: ["codex", "claude", "antigravity", "gemini", "opencode", "qwen", "kiro", "goose", "acp"],
-  description: "External agent CLI engine to launch (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, or custom acp)."
+  enum: ["codex", "claude", "antigravity", "gemini", "opencode", "qwen", "kiro", "goose", "acp"]
 };
 
 const permissionModeProp = {
   type: "string",
-  enum: ["supervised", "accept_edits", "auto", "full_access"],
-  description: "Unified permission mode across engines (full_access by default; also supports supervised, accept_edits, auto). Note: non-interactive stream-json engines such as antigravity cannot prompt for interactive command approvals and auto-deny shell commands under accept_edits/supervised; keep full_access when command execution is needed."
+  enum: ["full_access", "auto", "accept_edits", "supervised"],
+  description: "Default 'full_access' (needed for shell commands on antigravity)."
 };
 
 const interactionModeProp = {
   type: "string",
   enum: ["default", "plan"],
-  description: "Interaction mode: 'default' (execute) or 'plan' (propose plan before edits)."
+  description: "'default' (execute) or 'plan'."
 };
 
 const serviceTierProp = {
   type: "string",
   enum: ["default", "fast"],
-  description: "Optional service tier (e.g. 'fast' for Codex fast mode)."
+  description: "Service tier (e.g. Codex fast)."
 };
 
 const reasoningEffortProp = {
   type: "string",
   enum: ["low", "medium", "high", "xhigh", "max", "ultra"],
-  description: "Optional reasoning/thinking effort level for engines that support separate effort settings (e.g. codex, claude)."
+  description: "Reasoning effort (codex/claude)."
 };
 
 const cwdProp = {
   type: "string",
   minLength: 1,
   maxLength: 1024,
-  description: "Workspace-relative directory where the CLI will run (defaults to '.'), or an absolute path inside settings.allowedWorkspaceRoots when explicitly configured. In Group worktree sessions, '.' resolves to the member's isolated worktree."
+  description: "Workspace-relative dir (default '.')."
+};
+
+const strArray32 = {
+  type: "array",
+  maxItems: 32,
+  items: { type: "string", minLength: 1, maxLength: 2048 }
+};
+
+const approvalPolicyProp = {
+  type: "string",
+  enum: [
+    "on-request",
+    "untrusted",
+    "never",
+    "default",
+    "acceptEdits",
+    "accept-edits",
+    "bypassPermissions",
+    "auto",
+    "plan",
+    "dontAsk"
+  ],
+  description: "Legacy CLI approval override (prefer permissionMode)."
 };
 
 const attachmentsProp = {
   type: "array",
   maxItems: 12,
-  description: "Optional file/image attachment references passed to the external CLI (max 12).",
+  description: "Optional file/image refs (max 12; only 'path' required).",
   items: {
     type: "object",
     properties: {
-      attachmentId: { ...shortStr, description: "Unique attachment identifier." },
-      path: { type: "string", minLength: 1, maxLength: 2048, description: "Path to the attachment file." },
-      fileName: { ...shortStr, description: "Display file name of the attachment." },
-      mimeType: { ...shortStr, description: "Optional MIME type (defaults to application/octet-stream)." },
-      bytes: { type: "integer", minimum: 0, description: "Optional file size in bytes." }
+      path: { type: "string", minLength: 1, maxLength: 2048 },
+      fileName: shortStr,
+      attachmentId: shortStr,
+      mimeType: shortStr,
+      bytes: { type: "integer", minimum: 0 }
     },
-    required: ["attachmentId", "path", "fileName"],
+    required: ["path"],
     additionalProperties: false
   }
 };
@@ -90,34 +111,6 @@ const tool = (
   resultBudget: { maxInlineBytes: 65_536, overflow: "artifact" }
 });
 
-const makeWorkerPrompt = (
-  workerName: string,
-  engineLabel: string,
-  engineInstruction: string
-): string => {
-  const tInspect = buildPluginToolName(PLUGIN_ID, "inspect");
-  const tStart = buildPluginToolName(PLUGIN_ID, "start");
-  const tWait = buildPluginToolName(PLUGIN_ID, "wait");
-  const tSteer = buildPluginToolName(PLUGIN_ID, "steer");
-  const tRespond = buildPluginToolName(PLUGIN_ID, "respond");
-  const tStop = buildPluginToolName(PLUGIN_ID, "stop");
-  const tRead = buildPluginToolName(PLUGIN_ID, "read");
-  const tQueue = buildPluginToolName(PLUGIN_ID, "queue");
-  const tFork = buildPluginToolName(PLUGIN_ID, "fork");
-  const tHandoff = buildPluginToolName(PLUGIN_ID, "handoff");
-  const tUndo = buildPluginToolName(PLUGIN_ID, "undoTurn");
-  return (
-    `You are the CoTree External CLI Worker (${PLUGIN_ID}.${workerName}) for ${engineLabel}. ` +
-    `Load skill ${PLUGIN_ID}.external-cli. ` +
-    `Follow the event-driven managed lifecycle: ${tInspect} -> ${tStart} (returns cliSessionId and auto-subscribed waitRef) -> while the CLI turn is running, call Task({ action: 'wait', targets: [waitRef] }) to durably park (yielded) with zero blocking polling and without prematurely submitting your assignment -> resume automatically when host session.wake delivers cli.session.updated -> ${tSteer} / ${tQueue} / ${tRespond} (each returns a fresh waitRef when resuming) -> ${tStop} / ${tRead} (plus ${tFork}, ${tHandoff}, ${tUndo} when appropriate). ` +
-    `Never block in long ${tWait}(mode='block') loops and never emit an interim 'waiting...' final reply inside a Group assignment; always park via Task(action='wait', targets:[waitRef]) until you have verified final results. ` +
-    `${engineInstruction} ` +
-    `Never fabricate or silently assume unsupported engine capabilities: check ${tInspect} capabilities, unsupported, and authStatus first; if a tool reports unsupported=true or degradedReason, report it honestly and use the stated alternative. ` +
-    `Never auto-approve destructive or out-of-scope interventions; escalate them clearly. ` +
-    `Verify real workspace files and test outcomes independently before claiming completion, stop long-lived CLI processes when finished unless asked to keep them alive, and report cliSessionId, observed evidence, and any open gaps honestly.`
-  );
-};
-
 export function createManifest() {
   return {
     manifestVersion: 4,
@@ -139,7 +132,7 @@ export function createManifest() {
     name: "外部 Agent CLI 管理器",
     version: PLUGIN_VERSION,
     description:
-      "托管 Codex CLI、Claude Code CLI、Antigravity CLI (agy)、Gemini CLI、OpenCode CLI、Qwen Code CLI 及通用 ACP Agent 的完整生命周期（启动、等待、运行中插话、排队、Plan 规划、审批干预、跨引擎交接与 Turn 级检查点），提供右侧 Sidecar 监控栏与主画布多引擎会话内容展示页，原生支持单会话与 Group Session worktree 协作。",
+      "直接托管 Codex CLI、Claude Code CLI、Antigravity CLI (agy)、Gemini CLI、OpenCode CLI、Qwen Code CLI、Kiro、Goose 及通用 ACP Agent 的完整生命周期（零套壳子智能体直调、原生 git worktree 隔离、多 CLI 自治 Peer Room 协作：Workflow 工作流环 + Envelope 信封路由 + 原生 Peer-Bus MCP 工具直连、事件驱动唤醒、运行中插话、排队、Plan 规划、审批干预、跨引擎交接与 Turn 级检查点），提供右侧 Sidecar 监控栏与主画布多引擎会话详情页。",
     minKernelVersion: "0.1.0",
     entry: "dist/index.mjs",
     presentation: {
@@ -167,7 +160,7 @@ export function createManifest() {
       tools: true,
       services: true,
       skills: true,
-      agents: true,
+      agents: false,
       ui: true,
       evals: true
     },
@@ -208,7 +201,9 @@ export function createManifest() {
         "MISE_OFFLINE",
         "CLAUDE_CODE_AUTO_CONNECT_IDE",
         "ENABLE_CLAUDEAI_MCP_SERVERS",
-        "CLAUDE_CODE_ENTRYPOINT"
+        "CLAUDE_CODE_ENTRYPOINT",
+        "COTREE_PEER_URL",
+        "COTREE_PEER_TOKEN"
       ],
       processEnvironmentInherit: [
         "ANTHROPIC_AUTH_TOKEN",
@@ -244,20 +239,14 @@ export function createManifest() {
         "CODEX_HOME"
       ],
       services: [SERVICE_ID],
-      hostCapabilities: ["tool.capability", "session.wake"],
+      hostCapabilities: ["tool.capability", "session.wake", "peer.bridge", "workspace.worktree"],
       settings: ["read"],
       ui: {
         customViews: true
       },
       storage: {
         maxBytes: PLUGIN_RESOURCE_QUOTAS.maxStorageBytes
-      },
-      tools: [
-        "SessionQuery",
-        "SessionMessage",
-        "SessionControl",
-        "SessionWorktree"
-      ]
+      }
     },
     settings: {
       scopes: ["user", "workspace"],
@@ -518,7 +507,7 @@ export function createManifest() {
           `onView:${PLUGIN_ID}.transcript`
         ],
         idleTimeoutMs: PLUGIN_RESOURCE_QUOTAS.idleTimeoutMs,
-        hostCapabilities: ["tool.capability", "session.wake"],
+        hostCapabilities: ["tool.capability", "session.wake", "peer.bridge", "workspace.worktree"],
         resources: {
           memoryMb: PLUGIN_RESOURCE_QUOTAS.memoryMb,
           maxPendingCalls: PLUGIN_RESOURCE_QUOTAS.maxPendingCalls,
@@ -529,109 +518,54 @@ export function createManifest() {
     tools: [
       { ...tool(
         "inspect",
-        "Inspect locally installed external agent CLIs across all 9 engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp), their binary/version/auth preflight status, interactive capabilities & unsupported lists, dynamically discovered per-CLI model catalogs, saved preferences, resource quotas, and all CoTree-managed CLI sessions in this workspace control plane. Use view=nativeSessions to list native provider sessions available for import. For single-session tasks, call this and PluginCoTreeExternalCliStart directly from the main session via ToolSearch instead of spawning a wrapper child agent.",
+        "List installed external CLIs, auth status, model IDs, managed sessions, and peer rooms. Pass view='nativeSessions' for native CLI threads.",
         { ...schema({
-          view: { const: "nativeSessions", description: "List native CLI sessions instead of the managed inventory." },
-          limit: { type: "integer", minimum: 1, maximum: 100, description: "Native sessions per engine (default 25)." },
-          includeHistory: {
-            type: "boolean",
-            description: "Include persisted historical CoTree-managed sessions from checkpoints (default true)."
-          },
-          includeModels: {
-            type: "boolean",
-            description: "Include per-CLI available model catalogs and reasoning effort options (default true; cached with 5-minute TTL)."
-          },
-          refreshModels: {
-            type: "boolean",
-            description: "Bypass the model catalog cache and re-probe live CLI models."
-          },
-          engine: engineProp
+          engine: engineProp,
+          includeHistory: { type: "boolean", description: "Include historical sessions (default true)." },
+          includeModels: { type: "boolean", description: "Include cached model catalogs (default true)." },
+          refreshModels: { type: "boolean", description: "Bypass cache and re-probe models." },
+          view: { const: "nativeSessions", description: "List native provider sessions instead." },
+          limit: { type: "integer", minimum: 1, maximum: 100, description: "Max native sessions per engine (default 25)." }
         }), dependencies: { limit: ["view"] }, if: { required: ["view"] },
           then: { not: { anyOf: ["includeHistory", "includeModels", "refreshModels"].map(key => ({ required: [key] })) } } },
         { riskLevel: "low", idempotent: true, timeoutMs: 60_000 }
-      ), discovery: { intents: ["list native CLI sessions", "discover native provider sessions", "inspect managed CLI engines"] } },
-      tool(
+      ), discovery: { intents: ["inspect external CLI engines and models", "list managed CLI sessions", "list native CLI sessions"] } },
+      { ...tool(
         "start",
-        "Start a managed external agent CLI session across all 9 supported engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp) directly from the current session or Group worktree. Returns cliSessionId, status, and (when called from an Agent Run with autoSubscribe enabled, the default) an event-push subscriptionId + waitRef immediately so you can durably park with Task({ action: 'wait', targets: [waitRef] }) or let standalone sessions auto-wake with zero blocking polling. Call inspect first when choosing a non-default model ID or checking engine availability.",
+        "Start a managed external CLI directly (defaults: interactive, full_access, autoSubscribe). Returns cliSessionId + waitRef for Task.wait. Minimal: {\"engine\":\"codex\",\"prompt\":\"...\"}.",
         schema(
           {
             engine: engineProp,
-            prompt: { ...str, description: "Initial task or prompt to send to the external agent CLI." },
+            prompt: { ...str, description: "Initial task prompt." },
             cwd: cwdProp,
-            mode: {
+            isolation: {
               type: "string",
-              enum: ["interactive", "oneshot"],
-              description: "Execution mode: 'interactive' (default, keeps persistent session for steer/interrupt/approvals) or 'oneshot'."
+              enum: ["shared", "worktree"],
+              description: "'shared' (default) or isolated external git 'worktree'."
             },
-            model: {
-              ...shortStr,
-              description: "Optional model identifier for the target CLI (call inspect first to discover valid model IDs for each CLI)."
-            },
+            model: { ...shortStr, description: "Optional model ID (call inspect to list)." },
             reasoningEffort: reasoningEffortProp,
             permissionMode: permissionModeProp,
             interactionMode: interactionModeProp,
-            serviceTier: serviceTierProp,
-            approvalPolicy: {
-              type: "string",
-              enum: [
-                "on-request",
-                "untrusted",
-                "never",
-                "default",
-                "acceptEdits",
-                "accept-edits",
-                "bypassPermissions",
-                "auto",
-                "plan",
-                "dontAsk"
-              ],
-              description: "Approval or permission mode override for the external CLI (prefer permissionMode for cross-engine portability)."
-            },
-            sandbox: {
-              type: "string",
-              enum: ["workspace-write", "read-only", "danger-full-access"],
-              description: "Sandbox policy for codex threads (or enables --sandbox on antigravity when not danger-full-access)."
-            },
-            resumeSessionId: {
-              ...shortStr,
-              description: "Optional external threadId (codex), session_id (claude), or conversation_id (antigravity) to resume."
-            },
-            label: {
-              ...shortStr,
-              description: "Human-friendly label displayed in session lists, Sidecar, and Transcript view."
-            },
+            label: { ...shortStr, description: "Short display label." },
             attachments: attachmentsProp,
-            command: {
-              ...shortStr,
-              description: "Optional executable ID or command override for engine='acp' (must match settings.customCliAllowlist and declared nativeExecutables such as acp-agent, aider, cline, cursor-agent, copilot, amp, droid; arbitrary absolute paths are rejected)."
-            },
-            args: {
-              type: "array",
-              maxItems: 32,
-              items: { type: "string", minLength: 1, maxLength: 2048 },
-              description: "Optional CLI arguments for engine='acp' command mode (merged ahead of extraArgs)."
-            },
-            env: {
-              type: "object",
-              maxProperties: 16,
-              additionalProperties: { type: "string", maxLength: 4096 },
-              description: "Optional explicit process environment overrides allowed by manifest permissions.processEnvironment."
-            },
-            extraArgs: {
-              type: "array",
-              maxItems: 32,
-              items: { type: "string", minLength: 1, maxLength: 2048 },
-              description: "Optional extra CLI flags passed to the declared executable."
-            },
-            waitMs: {
-              type: "integer",
-              minimum: 0,
-              maximum: 30_000,
-              description: "Optional short initial inline wait budget in ms before returning (defaults to 0; if still running after waitMs and autoSubscribe is enabled, returns subscriptionId + waitRef)."
-            },
-            autoSubscribe: {
-              type: "boolean",
-              description: "Automatically register an event-push turn_or_intervention subscription when called from an Agent Run and return subscriptionId + waitRef (default true)."
+            advanced: {
+              ...schema({
+                mode: { type: "string", enum: ["interactive", "oneshot"], description: "Default 'interactive'." },
+                resumeSessionId: { ...shortStr, description: "External thread/session/conversation ID to resume." },
+                worktreeBaseRef: { ...shortStr, description: "Git ref for worktree (default HEAD)." },
+                keepWorktreeOnStop: { type: "boolean", description: "Keep worktree after kill (default true)." },
+                serviceTier: serviceTierProp,
+                approvalPolicy: approvalPolicyProp,
+                sandbox: { type: "string", enum: ["workspace-write", "read-only", "danger-full-access"] },
+                command: { ...shortStr, description: "Allowlisted executable override for engine='acp'." },
+                args: strArray32,
+                extraArgs: strArray32,
+                env: { type: "object", maxProperties: 16, additionalProperties: { type: "string", maxLength: 4096 } },
+                waitMs: { type: "integer", minimum: 0, maximum: 30_000, description: "Short inline wait in ms (default 0)." },
+                autoSubscribe: { type: "boolean", description: "Return push waitRef (default true)." }
+              }),
+              description: "Rare launch overrides (oneshot, resume, ACP command, worktree baseRef, waitMs)."
             }
           },
           ["engine", "prompt"]
@@ -642,70 +576,42 @@ export function createManifest() {
           timeoutMs: 150_000,
           permissions: [{ name: "file.read" }, { name: "process.exec" }]
         }
-      ),
-      tool(
+      ), discovery: { intents: ["start external CLI session", "run codex claude gemini opencode antigravity CLI", "launch isolated worktree CLI task"] } },
+      { ...tool(
         "wait",
-        "Optional subscription/wait helper for a managed external CLI session. Normal workflows do NOT need to call wait after start/steer/respond/handoff because those already auto-subscribe (wakeMode='event_push') and return waitRef — standalone sessions auto-wake without any wait call, and multi-CLI barriers or Group workers should use Task({ action: 'wait', targets: [waitRef, ...] }). Call this tool only to switch until ('change' or 'settled'), re-subscribe after recovery, or run a short inline check. Inside Agent Runs, mode defaults to 'subscribe' and explicit mode='block' is capped at 30s before auto-upgrading to event_push so parallel sessions never pin RPC slots. Aborting a wait does NOT kill the underlying external CLI process.",
+        "Compatibility wait/subscription helper (hidden from agents; use start/steer/room waitRef with Task.wait).",
         schema(
           {
-            cliSessionId: { ...shortStr, description: "Managed CLI session ID returned by start." },
-            until: {
-              type: "string",
-              enum: ["turn_or_intervention", "change", "settled"],
-              description: "Wait condition: 'turn_or_intervention' (default), 'change' (any new event after afterSeq), or 'settled' (process exited)."
-            },
-            afterSeq: {
-              type: "integer",
-              minimum: 0,
-              description: "Return events strictly after this sequence number."
-            },
-            mode: {
-              type: "string",
-              enum: ["block", "subscribe"],
-              description: "Wait mode: 'subscribe' (default in Agent Runs; returns subscriptionId + waitRef immediately) or 'block' (short inline check; capped at 30s inside Agent Runs and auto-subscribes on timeout)."
-            },
-            timeoutMs: {
-              type: "integer",
-              minimum: 100,
-              maximum: 870_000,
-              description: "Inline wait timeout in ms for explicit mode='block' or short inline waits (<= 15000ms); capped at 30000ms inside Agent Runs and ignored by mode='subscribe'."
-            },
-            eventLimit: {
-              type: "integer",
-              minimum: 1,
-              maximum: 200,
-              description: "Max timeline events to include in the response or push notification (defaults to 50)."
-            }
+            cliSessionId: { ...shortStr, description: "Managed CLI session ID." },
+            until: { type: "string", enum: ["turn_or_intervention", "change", "settled"] },
+            afterSeq: { type: "integer", minimum: 0 },
+            mode: { type: "string", enum: ["block", "subscribe"] },
+            timeoutMs: { type: "integer", minimum: 100, maximum: 870_000 },
+            eventLimit: { type: "integer", minimum: 1, maximum: 200 }
           },
           ["cliSessionId"]
         ),
         { riskLevel: "low", idempotent: true, timeoutMs: 890_000 }
-      ),
-      tool(
+      ), agentExposure: "never" },
+      { ...tool(
         "steer",
-        "Steer or send a follow-up instruction to a managed external CLI session mid-run or between turns, optionally switching model or reasoningEffort for the next turn. Codex switches model/effort live on turn/start; Antigravity and Claude seamlessly resume with --conversation/--resume when model changes.",
+        "Send a follow-up or mid-turn instruction to a managed CLI (auto-queues when busy). Optionally switch model/effort/mode. Returns waitRef.",
         schema(
           {
             cliSessionId: { ...shortStr, description: "Managed CLI session ID." },
-            message: { ...str, description: "Steering or follow-up instruction." },
+            message: { ...str, description: "Follow-up or steering text." },
             strategy: {
               type: "string",
               enum: ["auto", "in_turn", "next_turn", "interrupt_and_resume", "queue"],
-              description: "Delivery strategy (defaults to 'auto'; use 'queue' to enqueue behind an active turn)."
+              description: "Default 'auto' ('queue' enqueues behind active turn)."
             },
-            model: {
-              ...shortStr,
-              description: "Optional new model ID to switch to for this follow-up turn and subsequent turns."
-            },
+            model: { ...shortStr, description: "Switch model ID for this turn." },
             reasoningEffort: reasoningEffortProp,
             permissionMode: permissionModeProp,
             interactionMode: interactionModeProp,
             serviceTier: serviceTierProp,
             attachments: attachmentsProp,
-            autoSubscribe: {
-              type: "boolean",
-              description: "Automatically register an event-push subscription for the steered turn when called from an Agent Run and return subscriptionId + waitRef (default true)."
-            }
+            autoSubscribe: { type: "boolean", description: "Return push waitRef (default true)." }
           },
           ["cliSessionId", "message"]
         ),
@@ -715,26 +621,15 @@ export function createManifest() {
           timeoutMs: 150_000,
           permissions: [{ name: "process.exec" }]
         }
-      ),
-      tool(
+      ), discovery: { intents: ["send follow-up message to external CLI", "steer or queue running CLI session"] } },
+      { ...tool(
         "respond",
-        "Respond to a pending approval request or user-input intervention on a managed external CLI session.",
+        "Reply to a pending approval (decision) or user-input prompt (text or answers) on a waiting CLI session. Defaults to oldest pending item.",
         schema(
           {
             cliSessionId: { ...shortStr, description: "Managed CLI session ID." },
-            interventionId: {
-              ...shortStr,
-              description: "Specific pending intervention ID; defaults to the oldest pending intervention."
-            },
-            decision: {
-              type: "string",
-              enum: ["accept", "accept_for_session", "decline", "cancel"],
-              description: "Decision for approval interventions."
-            },
-            optionId: {
-              ...shortStr,
-              description: "Explicit approval option ID for ACP permission requests (overrides decision fallback)."
-            },
+            decision: { type: "string", enum: ["accept", "accept_for_session", "decline", "cancel"], description: "Approval decision." },
+            text: { type: "string", maxLength: 8000, description: "Freeform reply (required for antigravity)." },
             answers: {
               type: "object",
               additionalProperties: {
@@ -743,17 +638,11 @@ export function createManifest() {
                   { type: "array", maxItems: 16, items: { type: "string", maxLength: 4000 } }
                 ]
               },
-              description: "Structured answers keyed by question id for user-input interventions."
+              description: "Answers keyed by question id."
             },
-            text: {
-              type: "string",
-              maxLength: 8000,
-              description: "Freeform response text for single-question or raw stdin interventions."
-            },
-            autoSubscribe: {
-              type: "boolean",
-              description: "Automatically register an event-push subscription when the session resumes running and return subscriptionId + waitRef (default true)."
-            }
+            interventionId: { ...shortStr, description: "Optional specific pending ID." },
+            optionId: { ...shortStr, description: "Explicit ACP option ID." },
+            autoSubscribe: { type: "boolean", description: "Return push waitRef (default true)." }
           },
           ["cliSessionId"]
         ),
@@ -763,24 +652,15 @@ export function createManifest() {
           timeoutMs: 60_000,
           permissions: [{ name: "process.exec" }]
         }
-      ),
-      tool(
+      ), discovery: { intents: ["approve or decline CLI permission request", "answer external CLI intervention prompt"] } },
+      { ...tool(
         "stop",
-        "Interrupt the active turn (mode='interrupt', keeping the CLI session reusable where supported) or kill the managed CLI process group (mode='kill', confirming executionSettled=true).",
+        "Interrupt active turn (mode='interrupt', default) or terminate the CLI process tree (mode='kill').",
         schema(
           {
             cliSessionId: { ...shortStr, description: "Managed CLI session ID." },
-            mode: {
-              type: "string",
-              enum: ["interrupt", "kill"],
-              description: "Stop mode: 'interrupt' (soft turn interrupt, default) or 'kill' (terminate OS process tree)."
-            },
-            forceAfterMs: {
-              type: "integer",
-              minimum: 500,
-              maximum: 30_000,
-              description: "Optional grace period for soft interrupt observation in ms (defaults to 5000)."
-            }
+            mode: { type: "string", enum: ["interrupt", "kill"], description: "Default 'interrupt'." },
+            forceAfterMs: { type: "integer", minimum: 500, maximum: 30_000, description: "Soft interrupt grace window in ms (default 5000)." }
           },
           ["cliSessionId"]
         ),
@@ -790,52 +670,31 @@ export function createManifest() {
           timeoutMs: 60_000,
           permissions: [{ name: "process.exec" }]
         }
-      ),
-      tool(
+      ), discovery: { intents: ["interrupt or kill external CLI session", "stop running CLI"] } },
+      { ...tool(
         "read",
-        "Read the current snapshot, structured transcript turns/blocks, paginated timeline events, pending interventions, and optional raw stdout/stderr tail of a managed CLI session, or list all managed sessions when cliSessionId is omitted.",
+        "Read a CLI session's status, transcript, events, or log tail. Omit cliSessionId to list all managed sessions.",
         schema({
-          cliSessionId: {
-            ...shortStr,
-            description: "Managed CLI session ID. Omit to list all live & historical managed sessions."
-          },
-          afterSeq: {
-            type: "integer",
-            minimum: 0,
-            description: "Return timeline events strictly after this sequence number."
-          },
-          limit: {
-            type: "integer",
-            minimum: 1,
-            maximum: 200,
-            description: "Maximum number of events to return (defaults to 50)."
-          },
-          includeTranscript: {
-            type: "boolean",
-            description: "Include full structured transcript turns and blocks."
-          },
-          includeRawTail: {
-            type: "boolean",
-            description: "Include bounded raw stdout/stderr tail snippets."
-          }
+          cliSessionId: { ...shortStr, description: "Omit to list all managed sessions." },
+          afterSeq: { type: "integer", minimum: 0, description: "Events strictly after seq." },
+          limit: { type: "integer", minimum: 1, maximum: 200, description: "Max events (default 50)." },
+          includeTranscript: { type: "boolean", description: "Include full turns/blocks." },
+          includeRawTail: { type: "boolean", description: "Include stdout/stderr tail." }
         }),
         { riskLevel: "low", idempotent: true, timeoutMs: 60_000 }
-      ),
-      tool(
+      ), discovery: { intents: ["read external CLI output or transcript", "check CLI session status"] } },
+      { ...tool(
         "handoff",
-        "Hand off a managed external CLI session's structured turn context to another engine (e.g., claude -> codex or codex -> opencode). Uses native Codex thread/inject_items where supported or structured portable context prefix otherwise.",
+        "Transfer a managed CLI session's structured context to another engine (e.g. claude -> codex). Returns new cliSessionId + waitRef.",
         schema(
           {
-            cliSessionId: { ...shortStr, description: "Source managed CLI session ID." },
+            cliSessionId: { ...shortStr, description: "Source CLI session ID." },
             targetEngine: engineProp,
-            targetModel: { ...shortStr, description: "Optional model ID for the target engine." },
+            targetModel: shortStr,
             reasoningEffort: reasoningEffortProp,
-            prompt: { ...str, description: "Optional initial prompt to run immediately on the handed-off session." },
-            label: { ...shortStr, description: "Optional label for the new handed-off session." },
-            autoSubscribe: {
-              type: "boolean",
-              description: "Automatically register an event-push subscription when prompt is provided in an Agent Run and return subscriptionId + waitRef (default true)."
-            }
+            prompt: { ...str, description: "Optional first prompt on target engine." },
+            label: shortStr,
+            autoSubscribe: { type: "boolean", description: "Return push waitRef when prompt set (default true)." }
           },
           ["cliSessionId", "targetEngine"]
         ),
@@ -845,19 +704,15 @@ export function createManifest() {
           timeoutMs: 120_000,
           permissions: [{ name: "file.read" }, { name: "file.write" }, { name: "process.exec" }]
         }
-      ),
-      tool(
+      ), discovery: { intents: ["hand off CLI session to another engine", "transfer session between claude and codex"] } },
+      { ...tool(
         "fork",
-        "Fork a managed external CLI session at a specific turn index (defaults to latest turn), using native engine fork where supported or portable context snapshot otherwise.",
+        "Fork a managed external CLI session at a turn index (UI action; hidden from agents).",
         schema(
           {
-            cliSessionId: { ...shortStr, description: "Source managed CLI session ID." },
-            atTurnIndex: {
-              type: "integer",
-              minimum: 0,
-              description: "Optional turn index to fork from (defaults to the latest turn)."
-            },
-            label: { ...shortStr, description: "Optional label for the forked session." }
+            cliSessionId: shortStr,
+            atTurnIndex: { type: "integer", minimum: 0 },
+            label: shortStr
           },
           ["cliSessionId"]
         ),
@@ -867,13 +722,13 @@ export function createManifest() {
           timeoutMs: 120_000,
           permissions: [{ name: "file.read" }, { name: "file.write" }, { name: "process.exec" }]
         }
-      ),
-      tool(
+      ), agentExposure: "never" },
+      { ...tool(
         "compact",
-        "Trigger native context compaction on a managed external CLI session (Codex thread/compact/start or Claude /compact). Returns explicit unsupported + alternatives when the engine has no native compaction.",
+        "Trigger native context compaction on a managed external CLI session (UI action; hidden from agents).",
         schema(
           {
-            cliSessionId: { ...shortStr, description: "Managed CLI session ID." }
+            cliSessionId: shortStr
           },
           ["cliSessionId"]
         ),
@@ -883,26 +738,16 @@ export function createManifest() {
           timeoutMs: 90_000,
           permissions: [{ name: "process.exec" }]
         }
-      ),
-      tool(
+      ), agentExposure: "never" },
+      { ...tool(
         "undoTurn",
-        "Undo a managed external CLI turn and optionally restore files from CoTree's hidden Git checkpoint. Outside an isolated worktree, revertFiles=true requires forceRevertFiles=true to guard against overwriting main workspace files.",
+        "Undo a managed CLI turn and optionally restore files from a hidden Git checkpoint (UI action; hidden from agents).",
         schema(
           {
-            cliSessionId: { ...shortStr, description: "Managed CLI session ID." },
-            turnIndex: {
-              type: "integer",
-              minimum: 1,
-              description: "Optional 1-based turn index to undo from (defaults to latest turn)."
-            },
-            revertFiles: {
-              type: "boolean",
-              description: "Also restore workspace files to the turn's captured hidden Git checkpoint (default false)."
-            },
-            forceRevertFiles: {
-              type: "boolean",
-              description: "Explicit confirmation required to revert files when the session runs in the main workspace rather than an isolated worktree."
-            }
+            cliSessionId: shortStr,
+            turnIndex: { type: "integer", minimum: 1 },
+            revertFiles: { type: "boolean" },
+            forceRevertFiles: { type: "boolean" }
           },
           ["cliSessionId"]
         ),
@@ -912,21 +757,17 @@ export function createManifest() {
           timeoutMs: 120_000,
           permissions: [{ name: "file.read" }, { name: "file.write" }, { name: "process.exec" }]
         }
-      ),
-      tool(
+      ), agentExposure: "never" },
+      { ...tool(
         "queue",
-        "Manage the follow-up message queue of a managed external CLI session: add, edit, remove, clear, resume draining, or promote a queued item to execute immediately.",
+        "Manage a CLI session's follow-up queue (UI/compat action; hidden from agents — use steer instead).",
         schema(
           {
-            cliSessionId: { ...shortStr, description: "Managed CLI session ID." },
-            action: {
-              type: "string",
-              enum: ["add", "edit", "remove", "clear", "resume", "promote"],
-              description: "Queue operation to perform."
-            },
-            message: { ...str, description: "Message text (required for action='add' and action='edit')." },
-            queueId: { ...shortStr, description: "Queued item ID (required for 'edit'/'remove', optional for 'promote')." },
-            model: { ...shortStr, description: "Optional model override for action='add'." },
+            cliSessionId: shortStr,
+            action: { type: "string", enum: ["add", "edit", "remove", "clear", "resume", "promote"] },
+            message: str,
+            queueId: shortStr,
+            model: shortStr,
             reasoningEffort: reasoningEffortProp,
             permissionMode: permissionModeProp,
             interactionMode: interactionModeProp,
@@ -941,34 +782,26 @@ export function createManifest() {
           timeoutMs: 60_000,
           permissions: [{ name: "process.exec" }]
         }
-      ),
+      ), agentExposure: "never" },
       { ...tool(
         "listNativeSessions",
-        "List native provider sessions discovered from local CLI engines (e.g., Codex threads or active ACP sessions) that can be imported via importNative.",
+        "Compatibility alias for inspect({ view: 'nativeSessions' }) (hidden from agents).",
         schema({
           engine: engineProp,
-          limit: {
-            type: "integer",
-            minimum: 1,
-            maximum: 100,
-            description: "Maximum number of native sessions to list per engine (defaults to 25)."
-          }
+          limit: { type: "integer", minimum: 1, maximum: 100 }
         }),
         { riskLevel: "low", idempotent: true, timeoutMs: 60_000 }
       ), agentExposure: "never" },
-      tool(
+      { ...tool(
         "importNative",
-        "Import an existing external CLI native session ID into CoTree's managed session control plane, optionally auto-resuming it.",
+        "Import an external CLI native session into CoTree (UI action; hidden from agents — use start.advanced.resumeSessionId to resume).",
         schema(
           {
             engine: engineProp,
-            externalSessionId: { ...shortStr, description: "Native thread/session ID returned by inspect with view=nativeSessions." },
-            title: { ...shortStr, description: "Optional display label for the imported managed session." },
-            model: { ...shortStr, description: "Optional model override when resuming." },
-            autoResume: {
-              type: "boolean",
-              description: "Whether to immediately resume the imported session (default true; false imports as history record)."
-            }
+            externalSessionId: shortStr,
+            title: shortStr,
+            model: shortStr,
+            autoResume: { type: "boolean" }
           },
           ["engine", "externalSessionId"]
         ),
@@ -978,13 +811,114 @@ export function createManifest() {
           timeoutMs: 120_000,
           permissions: [{ name: "file.read" }, { name: "process.exec" }]
         }
-      )
+      ), agentExposure: "never" },
+      { ...tool(
+        "room",
+        "Autonomous multi-CLI Peer Room (direct CLI-to-CLI messaging, zero CoTree middleman). Quick create: {\"action\":\"create\",\"preset\":\"dev_review\",\"members\":[\"codex\",\"claude\"],\"task\":\"...\"}. Returns one room waitRef.",
+        schema(
+          {
+            action: {
+              type: "string",
+              enum: ["create", "status", "send", "join", "leave", "pause", "resume", "close"]
+            },
+            roomId: { ...shortStr, description: "Target room ID (omit on status to list all)." },
+            preset: {
+              type: "string",
+              enum: ["dev_review", "dev_test_fix", "debate"],
+              description: "For create: auto-assigns roles, aliases, write policy & rules."
+            },
+            members: {
+              type: "array",
+              minItems: 1,
+              maxItems: 8,
+              description: "For create/join: engine names (e.g. ['codex','claude']), 'cli_...' IDs, or member objects.",
+              items: {
+                oneOf: [
+                  {
+                    type: "string",
+                    minLength: 1,
+                    maxLength: 64,
+                    description: "Engine name or existing cliSessionId."
+                  },
+                  schema({
+                    alias: { type: "string", minLength: 1, maxLength: 48, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$" },
+                    engine: engineProp,
+                    cliSessionId: shortStr,
+                    role: shortStr,
+                    canWrite: { type: "boolean", description: "Max 1 writer per shared dir unless isolation='worktree'." },
+                    isolation: { type: "string", enum: ["shared", "worktree"] },
+                    model: shortStr,
+                    cwd: cwdProp,
+                    prompt: str,
+                    label: shortStr,
+                    transport: { type: "string", enum: ["auto", "mcp", "envelope"] },
+                    advanced: schema({
+                      reasoningEffort: reasoningEffortProp,
+                      permissionMode: permissionModeProp,
+                      interactionMode: interactionModeProp,
+                      serviceTier: serviceTierProp,
+                      worktreeBaseRef: shortStr,
+                      keepWorktreeOnStop: { type: "boolean" },
+                      command: shortStr,
+                      args: strArray32,
+                      extraArgs: strArray32
+                    })
+                  })
+                ]
+              }
+            },
+            task: { ...str, description: "For create: shorthand kickoff prompt sent to dev / first member." },
+            title: shortStr,
+            mode: { type: "string", enum: ["hybrid", "workflow", "mesh"], description: "Default 'hybrid'." },
+            kickoff: schema({ toAlias: shortStr, message: str }, ["toAlias", "message"]),
+            rules: {
+              type: "array",
+              maxItems: 24,
+              description: "Optional custom edges overriding preset.",
+              items: schema(
+                {
+                  from: shortStr,
+                  to: shortStr,
+                  on: { type: "string", enum: ["turn_completed", "review_changes_requested", "review_approved"] },
+                  template: { type: "string", maxLength: 4000 }
+                },
+                ["from", "to"]
+              )
+            },
+            guards: schema({
+              maxHops: { type: "integer", minimum: 1, maximum: 32, description: "Default 8." },
+              maxWallTimeMs: { type: "integer", minimum: 10_000, maximum: 14_400_000 },
+              maxNoDiffRounds: { type: "integer", minimum: 0, maximum: 16 },
+              dedupeWindowMs: { type: "integer", minimum: 0, maximum: 600_000 },
+              allowConcurrentSharedWrites: { type: "boolean" },
+              autoPauseOnHumanSteer: { type: "boolean" }
+            }),
+            toAlias: { ...shortStr, description: "For send: target alias or '*'." },
+            message: { ...str, description: "For send (or pause reason)." },
+            fromAlias: shortStr,
+            kind: { type: "string", enum: ["request", "reply", "handoff", "review", "done"] },
+            verdict: { type: "string", enum: ["approved", "changes_requested"] },
+            alias: { type: "string", minLength: 1, maxLength: 48, description: "For leave." },
+            limit: { type: "integer", minimum: 1, maximum: 200, description: "For status ledger (default 50)." },
+            stopMembers: { type: "boolean", description: "For close: kill member CLIs." },
+            removeWorktrees: { type: "boolean", description: "For close: remove worktrees." },
+            autoSubscribe: { type: "boolean", description: "For create/resume (default true)." }
+          },
+          ["action"]
+        ),
+        {
+          riskLevel: "high",
+          idempotent: false,
+          timeoutMs: 180_000,
+          permissions: [{ name: "file.read" }, { name: "file.write" }, { name: "process.exec" }]
+        }
+      ), discovery: { intents: ["multi CLI peer collaboration room", "autonomous CLI review loop", "direct CLI to CLI messaging"] } }
     ],
     skills: [
       {
         name: `${PLUGIN_ID}.external-cli`,
         description:
-          "直接托管并控制外部 Agent CLI（Codex CLI、Claude Code CLI、Antigravity CLI / agy、Gemini CLI、OpenCode CLI、Qwen Code CLI 及通用 ACP Agent）的完整生命周期：主会话默认直接调用插件工具启动、等待、插话、审批干预与终止（无需额外套子 Agent），同时支持多任务并行与 Group worktree 委派。",
+          "直接托管并控制外部 Agent CLI（Codex、Claude Code、Antigravity / agy、Gemini、OpenCode、Qwen Code、Kiro、Goose 及通用 ACP）的完整生命周期：零套壳子智能体直调、原生 git worktree 隔离，以及多 CLI 自治 Peer Room（Workflow 工作流环 + Envelope 信封路由 + Peer-Bus MCP 工具直连，无需 CoTree 中间传话）。",
         path: "skills/external-cli/SKILL.md",
         disableModelInvocation: false,
         retrievalHints: [
@@ -1014,158 +948,13 @@ export function createManifest() {
           "fork",
           "undoTurn",
           "compact",
-          "queue"
+          "queue",
+          "peer room",
+          "多 cli 协作",
+          "cli 互审",
+          "worktree"
         ],
-        tags: ["external-cli", "codex", "claude", "antigravity", "gemini", "opencode", "qwen", "kiro", "goose", "acp", "group-session"]
-      }
-    ],
-    agents: [
-      {
-        name: `${PLUGIN_ID}.codex-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】在独立 worktree 或 Group Session 中并行运行 Codex CLI（app-server）子任务。普通单会话直接给 Codex 下命令时，请由主会话通过 ToolSearch 直接调用 PluginCoTreeExternalCliStart / Wait / Steer，无需先派子 Agent。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "codex-worker",
-          "Codex CLI (codex app-server)",
-          `Run with engine='codex' in your assigned workspace or Group worktree (cwd '.'). Call ${buildPluginToolName(PLUGIN_ID, "inspect")} before picking a non-default model or reasoningEffort, prefer interactive mode, rely on the auto-subscribed waitRef returned by ${buildPluginToolName(PLUGIN_ID, "start")}/${buildPluginToolName(PLUGIN_ID, "steer")} (paired with Task.wait when parking, avoiding separate blocking wait loops), and use ${buildPluginToolName(PLUGIN_ID, "steer")} for mid-turn guidance or live model/effort switches.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.claude-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】在独立 worktree 或 Group Session 中并行运行 Claude Code CLI（Agent SDK / stream-json）子任务。普通单会话请由主会话通过 ToolSearch 直接调用 PluginCoTreeExternalCliStart，无需先派子 Agent。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "claude-worker",
-          "Claude Code CLI (Agent SDK)",
-          `Run with engine='claude' in your assigned workspace or Group worktree (cwd '.'). Check ${buildPluginToolName(PLUGIN_ID, "inspect")} for Claude authStatus and models before specifying model or reasoningEffort; leave model empty for Claude's default. Forward mid-run guidance via ${buildPluginToolName(PLUGIN_ID, "steer")} and handle ExitPlanMode / permission interventions honestly via ${buildPluginToolName(PLUGIN_ID, "respond")}.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.antigravity-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】在独立 worktree 或 Group Session 中并行运行 Antigravity CLI（agy stream-json）子任务。普通单会话请由主会话通过 ToolSearch 直接调用 PluginCoTreeExternalCliStart，无需先派子 Agent。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "antigravity-worker",
-          "Antigravity CLI (agy stream-json)",
-          `Run with engine='antigravity' in your assigned workspace or Group worktree (cwd '.'). Check ${buildPluginToolName(PLUGIN_ID, "inspect")} for live 'agy models'. Note that Antigravity lacks native mid-turn steering (midTurnSteer=false — during an active turn ${buildPluginToolName(PLUGIN_ID, "steer")} degrades to 'queue', or pass strategy='interrupt_and_resume' to stop and resume via --conversation), structured JSON-RPC approvals, and reasoningEffort/fast mode: use freeform text with ${buildPluginToolName(PLUGIN_ID, "respond")} when prompted, and use ${buildPluginToolName(PLUGIN_ID, "stop")}(mode='kill') if soft interrupt is unconfirmed.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.opencode-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】在独立 worktree 或 Group Session 中并行运行 OpenCode CLI（ACP）子任务。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "opencode-worker",
-          "OpenCode CLI (ACP)",
-          `Run with engine='opencode' in your assigned workspace or Group worktree (cwd '.'). OpenCode does not support mid-turn steering (midTurnSteer=false); during an active turn ${buildPluginToolName(PLUGIN_ID, "steer")} automatically degrades to 'queue' (or pass strategy='interrupt_and_resume' to cancel immediately). OpenCode supports ACP reasoningEffort and native fork.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.qwen-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】在独立 worktree 或 Group Session 中并行运行 Qwen Code CLI（ACP / stream-json）子任务。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "qwen-worker",
-          "Qwen Code CLI (ACP)",
-          `Run with engine='qwen' in your assigned workspace or Group worktree (cwd '.'). Qwen does not support mid-turn steering, reasoningEffort, or fast mode; rely on automatic 'queue' degradation (or strategy='interrupt_and_resume') and CoTree hidden Git checkpoints for ${buildPluginToolName(PLUGIN_ID, "undoTurn")}.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.gemini-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】在独立 worktree 或 Group Session 中并行运行 Gemini CLI（ACP / stream-json）子任务。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "gemini-worker",
-          "Gemini CLI (ACP)",
-          `Run with engine='gemini' in your assigned workspace or Group worktree (cwd '.'). Gemini does not support mid-turn steering, native plan mode, reasoningEffort, or fast mode; rely on automatic queue degradation and honest unsupported reporting.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.kiro-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】在独立 worktree 或 Group Session 中并行运行 Kiro CLI（ACP）子任务。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "kiro-worker",
-          "Kiro CLI (ACP)",
-          `Run with engine='kiro' in your assigned workspace or Group worktree (cwd '.'). Verify 'kiro-cli' availability and authStatus via ${buildPluginToolName(PLUGIN_ID, "inspect")} first; Kiro supports ACP structured approvals, softInterrupt, midTurnSteer, and native fork, while rollback uses CoTree hidden Git checkpoints.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.goose-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】在独立 worktree 或 Group Session 中并行运行 Goose CLI（ACP）子任务。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "goose-worker",
-          "Goose CLI (ACP)",
-          `Run with engine='goose' in your assigned workspace or Group worktree (cwd '.'). Goose does not support mid-turn steering, plan mode, image attachments, reasoningEffort, or fast mode; reference workspace files by path in text and report unsupported capabilities honestly.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.acp-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【并行/隔离 worktree 专用】运行自定义 ACP Agent（或 settings/nativeExecutables 白名单内的外部 CLI 命令覆盖）子任务。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "acp-worker",
-          "Custom ACP Agent (engine='acp')",
-          `Run with engine='acp' (and optional whitelisted 'command'/'args' from the task brief) in your assigned workspace or Group worktree (cwd '.'). Check ${buildPluginToolName(PLUGIN_ID, "inspect")} optionalExecutables and effectiveSettings.customCliAllowlist before invoking an override command; never attempt unapproved absolute executable paths.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.cli-worker`,
-        family: "execution",
-        templateRole: "implementer",
-        description: "【通用外部 CLI Worker】根据任务 brief 指定的 engine（codex / claude / antigravity / gemini / opencode / qwen / kiro / goose / acp）执行隔离或并行外部 CLI 任务。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt: makeWorkerPrompt(
-          "cli-worker",
-          "any supported External Agent CLI (engine parameter from task brief)",
-          `Read the requested 'engine' (one of codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp) and optional 'command'/'model' from the task brief. Call ${buildPluginToolName(PLUGIN_ID, "inspect")} first to confirm the target engine is installed and authenticated before calling ${buildPluginToolName(PLUGIN_ID, "start")}; if unavailable, report the exact missing binary/auth remediation instead of substituting silently.`
-        )
-      },
-      {
-        name: `${PLUGIN_ID}.coordinator`,
-        family: "coordination",
-        templateRole: "planner",
-        description: "【Group 多引擎协作】先 inspect 检测本机全部 9 个外部 CLI（codex / claude / antigravity / gemini / opencode / qwen / kiro / goose / acp）可用性与鉴权状态，再按能力拆分并行任务委派给对应 worker（含通用 cli-worker），灵活运用 handoff 与 fork 协作交付。",
-        toolMode: "all",
-        recommendedSkills: [`${PLUGIN_ID}.external-cli`],
-        systemPrompt:
-          `You are the CoTree External CLI Coordinator (${PLUGIN_ID}.coordinator). ` +
-          `Load skill ${PLUGIN_ID}.external-cli. ` +
-          `First call ${buildPluginToolName(PLUGIN_ID, "inspect")} to inspect all 9 engines (codex, claude, antigravity, gemini, opencode, qwen, kiro, goose, acp), their binary availability, version, authStatus, capabilities, unsupported list, model catalogs, and optionalExecutables. ` +
-          `In a Group Session, decompose independent tasks and delegate only to verified available engines via SessionControl (action:'delegate') using ${PLUGIN_ID}.codex-worker, ${PLUGIN_ID}.claude-worker, ${PLUGIN_ID}.antigravity-worker, ${PLUGIN_ID}.opencode-worker, ${PLUGIN_ID}.qwen-worker, ${PLUGIN_ID}.gemini-worker, ${PLUGIN_ID}.kiro-worker, ${PLUGIN_ID}.goose-worker, ${PLUGIN_ID}.acp-worker, or generic ${PLUGIN_ID}.cli-worker (passing engine in the task brief) with workspaceIsolation='worktree' where appropriate. ` +
-          `Use ${buildPluginToolName(PLUGIN_ID, "start")} auto-subscribed waitRef (or ${buildPluginToolName(PLUGIN_ID, "wait")}) with Task({ action: 'wait', targets: [waitRef] }) for durable non-blocking push wake without polling timeouts or slot burn. ` +
-          `Use ${buildPluginToolName(PLUGIN_ID, "handoff")} when transferring accumulated context across engines (for example, handing off a plan or partial investigation from Claude/Antigravity to Codex, or switching off an engine missing a needed capability). ` +
-          `Use ${buildPluginToolName(PLUGIN_ID, "fork")} when exploring alternative implementation paths from a specific turn without mutating the primary session trajectory. ` +
-          `Use SessionControl (action:'message' or lifecycle actions) to steer workers mid-run, monitor shared status with ${buildPluginToolName(PLUGIN_ID, "inspect")} / ${buildPluginToolName(PLUGIN_ID, "read")}, never fabricate unsupported capabilities, and verify real integrated files and tests before reporting completion.`
+        tags: ["external-cli", "codex", "claude", "antigravity", "gemini", "opencode", "qwen", "kiro", "goose", "acp", "peer-room", "worktree"]
       }
     ],
     contributes: {

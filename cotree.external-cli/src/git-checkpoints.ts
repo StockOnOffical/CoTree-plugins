@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { PluginServiceContext } from "@cotree/plugin-sdk/service";
 import type { CliChangedFileStat } from "./shared.js";
 
@@ -148,4 +149,100 @@ export async function listWorkspaceGitFiles(
     if (out.length >= limit) break;
   }
   return out;
+}
+
+function isSafeGitRef(ref: string): boolean {
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed.length > 200) return false;
+  if (trimmed.startsWith("-")) return false;
+  if (/[\s~^:?*\[\\]/.test(trimmed) || trimmed.includes("..")) return false;
+  return true;
+}
+
+/**
+ * Creates a detached git worktree under a host-verified root outside the tracked repository.
+ */
+export async function createManagedGitWorktree(
+  processClient: PluginServiceContext["process"],
+  repoWorkspace: string,
+  worktreeDir: string,
+  baseRef = "HEAD"
+): Promise<{ ok: boolean; worktreePath?: string; baseCommit?: string; error?: string }> {
+  const trimmedRef = baseRef.trim() || "HEAD";
+  if (!isSafeGitRef(trimmedRef)) {
+    return { ok: false, error: `Invalid git worktreeBaseRef: '${baseRef}'.` };
+  }
+  const inside = await isGitWorkspace(processClient, repoWorkspace);
+  if (!inside) {
+    return {
+      ok: false,
+      error: "isolation='worktree' requires a Git repository workspace."
+    };
+  }
+  const headRes = await runGit(processClient, repoWorkspace, ["rev-parse", "--verify", `${trimmedRef}^{commit}`], 5_000);
+  if (!headRes.ok || !headRes.stdout.trim()) {
+    return {
+      ok: false,
+      error: `Cannot resolve git ref '${trimmedRef}' to a commit (ensure the repository has at least one commit). ${headRes.stderr.trim()}`.trim()
+    };
+  }
+  const baseCommit = headRes.stdout.trim();
+  const addRes = await runGit(
+    processClient,
+    repoWorkspace,
+    ["worktree", "add", "--detach", worktreeDir, baseCommit],
+    20_000
+  );
+  if (!addRes.ok) {
+    return {
+      ok: false,
+      error: addRes.stderr.trim() || addRes.stdout.trim() || "git worktree add failed."
+    };
+  }
+  return { ok: true, worktreePath: worktreeDir, baseCommit };
+}
+
+/**
+ * Force-removes a previously created detached git worktree and prunes stale metadata.
+ */
+export async function removeManagedGitWorktree(
+  processClient: PluginServiceContext["process"],
+  repoWorkspace: string,
+  worktreeDir: string
+): Promise<{ ok: boolean; error?: string }> {
+  const removeRes = await runGit(
+    processClient,
+    repoWorkspace,
+    ["worktree", "remove", "--force", worktreeDir],
+    20_000
+  );
+  await runGit(processClient, repoWorkspace, ["worktree", "prune"], 8_000);
+  if (!removeRes.ok) {
+    return {
+      ok: false,
+      error: removeRes.stderr.trim() || removeRes.stdout.trim() || "git worktree remove failed."
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Computes a fast deterministic fingerprint of HEAD + working-tree status for no-diff loop guardrails.
+ */
+export async function computeGitWorkingTreeFingerprint(
+  processClient: PluginServiceContext["process"],
+  cwdPath: string
+): Promise<string | undefined> {
+  const head = await runGit(processClient, cwdPath, ["rev-parse", "HEAD"], 4_000);
+  if (!head.ok) return undefined;
+  const status = await runGit(processClient, cwdPath, ["status", "--porcelain=v1"], 5_000);
+  if (!status.ok) return undefined;
+  const diff = await runGit(processClient, cwdPath, ["diff", "HEAD"], 6_000);
+  const hash = createHash("sha256");
+  hash.update(head.stdout.trim());
+  hash.update("\0");
+  hash.update(status.stdout);
+  hash.update("\0");
+  hash.update(diff.ok ? diff.stdout : "");
+  return hash.digest("hex");
 }

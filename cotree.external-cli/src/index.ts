@@ -40,6 +40,7 @@ export default definePlugin({
     undoTurn: delegateToService("undoTurn"),
     queue: delegateToService("queue"),
     listNativeSessions: delegateToService("listNativeSessions"),
-    importNative: delegateToService("importNative")
+    importNative: delegateToService("importNative"),
+    room: delegateToService("room")
   }
 });

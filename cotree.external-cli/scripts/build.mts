@@ -25,7 +25,7 @@ export async function buildExternalCliPlugin(options: { stageDir?: string } = {}
     "@cotree/plugin-sdk/service": path.join(repoRoot, "packages/plugin-sdk/src/service.ts")
   };
 
-  for (const entry of ["index", "service"]) {
+  for (const entry of ["index", "service", "peer-mcp-shim"]) {
     const bundled = await build({
       entryPoints: [path.join(pluginRoot, `src/${entry}.ts`)],
       outfile: path.join(packageDir, `dist/${entry}.mjs`),
@@ -122,7 +122,7 @@ export async function buildExternalCliPlugin(options: { stageDir?: string } = {}
     digest: manifest.integrity.digest,
     tools: manifest.tools.length,
     skills: manifest.skills.length,
-    agents: manifest.agents.length,
+    agents: 0,
     views: manifest.ui.views.length,
     publisherSigned: false,
     trust: "Host exact-digest trust is required for local plugin code.",

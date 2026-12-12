@@ -5,6 +5,7 @@ import { createPluginSubscriptionWaitRef, type PluginJsonValue, type PluginUiJso
 import {
   ALL_CLI_ENGINES,
   DEFAULT_EXTERNAL_CLI_SETTINGS,
+  DEFAULT_PEER_ROOM_GUARDS,
   ENGINE_CAPABILITIES,
   OPTIONAL_CUSTOM_CLI_EXECUTABLES,
   PLUGIN_ID,
@@ -13,6 +14,7 @@ import {
   PLUGIN_VERSION,
   SERVICE_ID,
   TRANSIENT_READ_RETRY_BACKOFF_MS,
+  describeNativePeerMcpSupport,
   estimateModelContextWindow,
   evaluateUnsupportedRequestOptions,
   isAcpEngine,
@@ -67,8 +69,47 @@ import {
   type CliTranscriptBlock,
   type CliTranscriptBlockKind,
   type CliTranscriptDelta,
-  type CliTranscriptTurn
+  type CliTranscriptTurn,
+  type CliWorkspaceIsolation,
+  type PeerMemberTransportMode,
+  type PeerMessage,
+  type PeerMessageKind,
+  type PeerPersistedRoomRecord,
+  type PeerReviewVerdict,
+  type PeerRoomGuards,
+  type PeerRoomMemberSummary,
+  type PeerRoomMode,
+  type PeerRoomPreset,
+  type PeerRoomStatus,
+  type PeerRoomSummary,
+  type PeerTransport,
+  type PeerWorkflowRule
 } from "./shared.js";
+import {
+  ROOM_CREATE_EXAMPLE,
+  ROOM_LEAVE_EXAMPLE,
+  ROOM_SEND_EXAMPLE,
+  START_TOOL_EXAMPLE,
+  buildAcpPeerMcpServerSpec,
+  buildClaudePeerMcpConfigJson,
+  buildCodexPeerMcpArgs,
+  buildForwardedPeerPrompt,
+  buildPeerMemberSystemBrief,
+  buildPeerMessageDedupeKey,
+  buildPresetWorkflowRules,
+  detectAskDeadlock,
+  expandRoomMembersInput,
+  isPeerMessageKind,
+  isPeerReviewVerdict,
+  isPeerRoomMode,
+  isPeerRoomPreset,
+  isPeerWorkflowTrigger,
+  mergeAdvancedFields,
+  normalizePeerRoomGuards,
+  parsePeerEnvelopes,
+  resolveRoomTaskKickoffAlias,
+  validateRoomWriteGuard
+} from "./peer-hub.js";
 import {
   CHECKPOINT_BLOCK_PAGE_PREFIX,
   CHECKPOINT_TURN_PAGE_PREFIX,
@@ -116,13 +157,17 @@ import { UniversalAcpSession } from "./adapters/acp.js";
 import { buildPortableHandoff } from "./handoff.js";
 import {
   captureHiddenGitCheckpoint,
+  computeGitWorkingTreeFingerprint,
+  createManagedGitWorktree,
   diffHiddenGitCheckpoints,
   listWorkspaceGitFiles,
+  removeManagedGitWorktree,
   restoreHiddenGitCheckpoint
 } from "./git-checkpoints.js";
 
 const CHECKPOINT_INDEX_KEY = "index";
 const CHECKPOINT_PREFS_KEY = "prefs";
+const CHECKPOINT_ROOMS_KEY = "rooms";
 const CHECKPOINT_PROVIDER_CACHE_KEY = "provider-cache";
 const CHECKPOINT_SESSION_PREFIX = "session:";
 const MODEL_CATALOG_TTL_MS = 5 * 60_000;
@@ -249,6 +294,22 @@ type SessionRecord = {
     permissionMode: CliPermissionMode;
     interactionMode: CliInteractionMode;
   };
+  isolation?: CliWorkspaceIsolation;
+  managedWorktreePath?: string;
+  worktreeBaseCommit?: string;
+  keepWorktreeOnStop?: boolean;
+  roomId?: string;
+  roomAlias?: string;
+  roomRole?: string;
+  peerTransport?: PeerMemberTransportMode;
+  peerMcpRuntime?: {
+    tokenId?: string;
+    token?: string;
+    bridgeUrl?: string;
+    shimPath?: string;
+    nodeExecPath?: string;
+    inProcessClaude?: boolean;
+  };
   drainingQueue: boolean;
 };
 
@@ -317,14 +378,13 @@ function parseAttachments(raw: unknown): CliAttachmentRef[] | undefined {
   const out: CliAttachmentRef[] = [];
   for (const item of raw.slice(0, 12)) {
     const rec = asObject(item);
-    const attachmentId = asNonEmptyString(rec.attachmentId);
     const filePath = asNonEmptyString(rec.path);
-    const fileName = asNonEmptyString(rec.fileName);
+    if (!filePath) continue;
+    const fileName = asNonEmptyString(rec.fileName) ?? (path.basename(filePath) || "attachment");
+    const attachmentId = asNonEmptyString(rec.attachmentId) ?? `att_${randomUUID().slice(0, 8)}`;
     const mimeType = asNonEmptyString(rec.mimeType) ?? "application/octet-stream";
     const bytes = asNumber(rec.bytes) ?? 0;
-    if (attachmentId && filePath && fileName) {
-      out.push({ attachmentId, path: filePath, fileName, mimeType, bytes });
-    }
+    out.push({ attachmentId, path: filePath, fileName, mimeType, bytes });
   }
   return out.length > 0 ? out : undefined;
 }
@@ -492,6 +552,7 @@ let persistTimer: ReturnType<typeof setTimeout> | undefined;
 const dirtySessionIds = new Set<string>();
 let dirtyIndex = false;
 let dirtyPrefs = false;
+let dirtyRooms = false;
 let dirtyProviderCache = false;
 const deletedSessionIds = new Set<string>();
 const globalFullTextOrder = new Map<string, { session: SessionRecord; blockId: string; bytes: number }>();
@@ -813,7 +874,15 @@ function toSummary(session: SessionRecord): CliSessionSummary {
     ...(session.lastError ? { lastError: session.lastError } : {}),
     ...(session.forkedFromSessionId ? { forkedFromSessionId: session.forkedFromSessionId } : {}),
     ...(session.handoffFromEngine ? { handoffFromEngine: session.handoffFromEngine } : {}),
-    ...(session.coldHistory.truncation ? { historyTruncation: session.coldHistory.truncation } : {})
+    ...(session.coldHistory.truncation ? { historyTruncation: session.coldHistory.truncation } : {}),
+    ...(session.isolation ? { isolation: session.isolation } : {}),
+    ...(session.managedWorktreePath ? { managedWorktreePath: session.managedWorktreePath } : {}),
+    ...(session.worktreeBaseCommit ? { worktreeBaseCommit: session.worktreeBaseCommit } : {}),
+    ...(session.keepWorktreeOnStop !== undefined ? { keepWorktreeOnStop: session.keepWorktreeOnStop } : {}),
+    ...(session.roomId ? { roomId: session.roomId } : {}),
+    ...(session.roomAlias ? { roomAlias: session.roomAlias } : {}),
+    ...(session.roomRole ? { roomRole: session.roomRole } : {}),
+    ...(session.peerTransport ? { peerTransport: session.peerTransport } : {})
   };
 }
 
@@ -843,7 +912,10 @@ function computeRailFingerprint(rail: CliRailSessionSummary): string {
     rail.lastAssistantPreview,
     rail.lastActivitySummary,
     rail.lastError,
-    rail.contextUsage?.totalTokens
+    rail.contextUsage?.totalTokens,
+    rail.roomId,
+    rail.roomAlias,
+    rail.peerTransport
   ]);
 }
 
@@ -903,7 +975,15 @@ function historyToSummary(record: CliPersistedSessionRecord): CliSessionSummary 
     ...(record.lastError ? { lastError: record.lastError } : {}),
     ...(record.forkedFromSessionId ? { forkedFromSessionId: record.forkedFromSessionId } : {}),
     ...(record.handoffFromEngine ? { handoffFromEngine: record.handoffFromEngine } : {}),
-    ...(record.coldHistory?.truncation ? { historyTruncation: record.coldHistory.truncation } : {})
+    ...(record.coldHistory?.truncation ? { historyTruncation: record.coldHistory.truncation } : {}),
+    ...(record.isolation ? { isolation: record.isolation } : {}),
+    ...(record.managedWorktreePath ? { managedWorktreePath: record.managedWorktreePath } : {}),
+    ...(record.worktreeBaseCommit ? { worktreeBaseCommit: record.worktreeBaseCommit } : {}),
+    ...(record.keepWorktreeOnStop !== undefined ? { keepWorktreeOnStop: record.keepWorktreeOnStop } : {}),
+    ...(record.roomId ? { roomId: record.roomId } : {}),
+    ...(record.roomAlias ? { roomAlias: record.roomAlias } : {}),
+    ...(record.roomRole ? { roomRole: record.roomRole } : {}),
+    ...(record.peerTransport ? { peerTransport: record.peerTransport } : {})
   };
 }
 
@@ -1010,6 +1090,14 @@ function toPersisted(session: SessionRecord): CliPersistedSessionRecord {
     ...(session.totalCostUsd !== undefined ? { totalCostUsd: session.totalCostUsd } : {}),
     ...(session.forkedFromSessionId ? { forkedFromSessionId: session.forkedFromSessionId } : {}),
     ...(session.handoffFromEngine ? { handoffFromEngine: session.handoffFromEngine } : {}),
+    ...(session.isolation ? { isolation: session.isolation } : {}),
+    ...(session.managedWorktreePath ? { managedWorktreePath: session.managedWorktreePath } : {}),
+    ...(session.worktreeBaseCommit ? { worktreeBaseCommit: session.worktreeBaseCommit } : {}),
+    ...(session.keepWorktreeOnStop !== undefined ? { keepWorktreeOnStop: session.keepWorktreeOnStop } : {}),
+    ...(session.roomId ? { roomId: session.roomId } : {}),
+    ...(session.roomAlias ? { roomAlias: session.roomAlias } : {}),
+    ...(session.roomRole ? { roomRole: session.roomRole } : {}),
+    ...(session.peerTransport ? { peerTransport: session.peerTransport } : {}),
     turns: cloneTurnsDeep(session.turns),
     turnsColdOnDisk: session.turns.length === 0 && coldHistory.coldPages.length > 0,
     coldHistory
@@ -2207,9 +2295,11 @@ function flushDirtyPersistence(ctx: PluginServiceContext, forceAllLive = false):
   dirtySessionIds.clear();
   const saveIndexOnly = dirtyIndex && toSaveSessions.length === 0;
   const savePrefs = dirtyPrefs;
+  const saveRooms = dirtyRooms;
   const saveProviderCache = dirtyProviderCache;
   dirtyIndex = false;
   dirtyPrefs = false;
+  dirtyRooms = false;
   dirtyProviderCache = false;
 
   persistChain = persistChain
@@ -2266,6 +2356,13 @@ function flushDirtyPersistence(ctx: PluginServiceContext, forceAllLive = false):
         await writeSingleCheckpointKeyBestEffort(ctx, CHECKPOINT_PREFS_KEY, { enginePreferences });
       }
 
+      if (saveRooms) {
+        await writeSingleCheckpointKeyBestEffort(ctx, CHECKPOINT_ROOMS_KEY, {
+          updatedAt: new Date().toISOString(),
+          rooms: serializePeerRoomsForCheckpoint()
+        });
+      }
+
       if (saveProviderCache && Object.keys(cachedEngineSnapshot).length > 0) {
         await writeSingleCheckpointKeyBestEffort(ctx, CHECKPOINT_PROVIDER_CACHE_KEY, {
           updatedAt: new Date().toISOString(),
@@ -2278,13 +2375,14 @@ function flushDirtyPersistence(ctx: PluginServiceContext, forceAllLive = false):
   return persistChain;
 }
 
-function schedulePersist(options: { sessionId?: string; prefs?: boolean; providerCache?: boolean; index?: boolean } = {}): void {
+function schedulePersist(options: { sessionId?: string; prefs?: boolean; rooms?: boolean; providerCache?: boolean; index?: boolean } = {}): void {
   if (options.sessionId && !deletedSessionIds.has(options.sessionId)) {
     dirtySessionIds.add(options.sessionId);
     dirtyIndex = true;
   }
   if (options.index) dirtyIndex = true;
   if (options.prefs) dirtyPrefs = true;
+  if (options.rooms) dirtyRooms = true;
   if (options.providerCache) dirtyProviderCache = true;
 
   if (!lifecycleContext?.checkpoints || persistTimer) return;
@@ -4079,6 +4177,7 @@ function applyParsedAction(session: SessionRecord, action: ParsedProtocolAction)
         `${ENGINE_CAPABILITIES[session.engine].displayName} 等待确认`,
         action.intervention.title
       );
+      onSessionInterventionForPeerRoom(session, action.intervention);
       return;
     }
 
@@ -4197,6 +4296,7 @@ function applyParsedAction(session: SessionRecord, action: ParsedProtocolAction)
         scheduleQueueDrain(session);
       }
       reconcileInteractiveIdleTimer(session);
+      void onSessionTurnCompletedForPeerRoom(session, turn, action.finalText ?? session.lastAssistantText ?? "", action.status);
       return;
     }
 
@@ -4262,6 +4362,7 @@ function handleExternalHostSettled(
     }
   );
   schedulePersist({ sessionId: session.cliSessionId });
+  onSessionSettledForPeerRoom(session, reason, exitCode, signal);
 }
 
 function consumeBoundedTextLines(
@@ -4680,10 +4781,25 @@ async function launchEngineProcess(
   try {
     // 1. Codex interactive via single shared multi-thread `CodexSharedHost`
     if (session.engine === "codex" && session.mode === "interactive") {
+      const codexLaunchExtraArgs =
+        session.peerMcpRuntime?.bridgeUrl &&
+        session.peerMcpRuntime.token &&
+        session.peerMcpRuntime.shimPath &&
+        session.peerMcpRuntime.nodeExecPath
+          ? [
+              ...session.extraArgs,
+              ...buildCodexPeerMcpArgs({
+                nodeExecPath: session.peerMcpRuntime.nodeExecPath,
+                shimPath: session.peerMcpRuntime.shimPath,
+                bridgeUrl: session.peerMcpRuntime.bridgeUrl,
+                token: session.peerMcpRuntime.token
+              })
+            ]
+          : session.extraArgs;
       const host = await codexPool.acquireHost(
         session.executionWorkspace,
         session.cwdRelative,
-        session.extraArgs,
+        codexLaunchExtraArgs,
         callContext.process,
         session.customEnv
       );
@@ -4820,7 +4936,13 @@ async function launchEngineProcess(
           ...(options.resumeSessionAt ? { resumeSessionAt: options.resumeSessionAt } : {}),
           ...(options.forkSession ? { forkSession: true } : {}),
           extraArgs: session.extraArgs,
-          ...(session.customEnv ? { customEnv: session.customEnv } : {})
+          ...(session.customEnv ? { customEnv: session.customEnv } : {}),
+          ...(session.peerMcpRuntime?.inProcessClaude
+            ? {
+                peerToolDispatcher: (toolName: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+                  dispatchPeerMcpTool(session.cliSessionId, toolName, args, signal, lifecycleContext ?? callContext)
+              }
+            : {})
         }
       );
 
@@ -4917,6 +5039,21 @@ async function launchEngineProcess(
           ...(session.reasoningEffort ? { reasoningEffort: session.reasoningEffort } : {}),
           permissionMode: session.permissionMode,
           extraArgs: session.extraArgs,
+          ...(session.peerMcpRuntime?.bridgeUrl &&
+          session.peerMcpRuntime.token &&
+          session.peerMcpRuntime.shimPath &&
+          session.peerMcpRuntime.nodeExecPath
+            ? {
+                mcpServers: [
+                  buildAcpPeerMcpServerSpec({
+                    nodeExecPath: session.peerMcpRuntime.nodeExecPath,
+                    shimPath: session.peerMcpRuntime.shimPath,
+                    bridgeUrl: session.peerMcpRuntime.bridgeUrl,
+                    token: session.peerMcpRuntime.token
+                  })
+                ]
+              }
+            : {}),
           promptIdleTimeoutMs: runtimeSettings.acpSilenceTimeoutMs
         }
       );
@@ -4996,6 +5133,21 @@ async function launchEngineProcess(
               ...(session.model ? { model: session.model } : {}),
               permissionMode: session.permissionMode,
               extraArgs: session.extraArgs,
+              ...(session.peerMcpRuntime?.bridgeUrl &&
+              session.peerMcpRuntime.token &&
+              session.peerMcpRuntime.shimPath &&
+              session.peerMcpRuntime.nodeExecPath
+                ? {
+                    mcpServers: [
+                      buildAcpPeerMcpServerSpec({
+                        nodeExecPath: session.peerMcpRuntime.nodeExecPath,
+                        shimPath: session.peerMcpRuntime.shimPath,
+                        bridgeUrl: session.peerMcpRuntime.bridgeUrl,
+                        token: session.peerMcpRuntime.token
+                      })
+                    ]
+                  }
+                : {}),
               promptIdleTimeoutMs: runtimeSettings.acpSilenceTimeoutMs
             }
           );
@@ -5042,7 +5194,21 @@ async function launchEngineProcess(
             ...(session.model ? { model: session.model } : {}),
             ...(session.sandbox ? { sandbox: session.sandbox } : {}),
             permissionMode: session.permissionMode,
-            extraArgs: session.extraArgs
+            extraArgs:
+              session.peerMcpRuntime?.bridgeUrl &&
+              session.peerMcpRuntime.token &&
+              session.peerMcpRuntime.shimPath &&
+              session.peerMcpRuntime.nodeExecPath
+                ? [
+                    ...session.extraArgs,
+                    ...buildCodexPeerMcpArgs({
+                      nodeExecPath: session.peerMcpRuntime.nodeExecPath,
+                      shimPath: session.peerMcpRuntime.shimPath,
+                      bridgeUrl: session.peerMcpRuntime.bridgeUrl,
+                      token: session.peerMcpRuntime.token
+                    })
+                  ]
+                : session.extraArgs
           })
         : session.engine === "claude"
           ? buildClaudeSpawnArgs("oneshot", {
@@ -5052,6 +5218,19 @@ async function launchEngineProcess(
               approvalPolicy:
                 session.approvalPolicy ?? mapPermissionModeToClaudeMode(session.permissionMode, session.interactionMode),
               ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
+              ...(session.peerMcpRuntime?.bridgeUrl &&
+              session.peerMcpRuntime.token &&
+              session.peerMcpRuntime.shimPath &&
+              session.peerMcpRuntime.nodeExecPath
+                ? {
+                    mcpConfigJson: buildClaudePeerMcpConfigJson({
+                      nodeExecPath: session.peerMcpRuntime.nodeExecPath,
+                      shimPath: session.peerMcpRuntime.shimPath,
+                      bridgeUrl: session.peerMcpRuntime.bridgeUrl,
+                      token: session.peerMcpRuntime.token
+                    })
+                  }
+                : {}),
               extraArgs: session.extraArgs
             })
           : session.engine === "antigravity"
@@ -5246,6 +5425,14 @@ function promoteHistorySession(record: CliPersistedSessionRecord): SessionRecord
     ...(record.lastError ? { lastError: stripAnsi(record.lastError) } : {}),
     ...(record.forkedFromSessionId ? { forkedFromSessionId: record.forkedFromSessionId } : {}),
     ...(record.handoffFromEngine ? { handoffFromEngine: record.handoffFromEngine } : {}),
+    ...(record.isolation ? { isolation: record.isolation } : {}),
+    ...(record.managedWorktreePath ? { managedWorktreePath: record.managedWorktreePath } : {}),
+    ...(record.worktreeBaseCommit ? { worktreeBaseCommit: record.worktreeBaseCommit } : {}),
+    ...(record.keepWorktreeOnStop !== undefined ? { keepWorktreeOnStop: record.keepWorktreeOnStop } : {}),
+    ...(record.roomId ? { roomId: record.roomId } : {}),
+    ...(record.roomAlias ? { roomAlias: record.roomAlias } : {}),
+    ...(record.roomRole ? { roomRole: record.roomRole } : {}),
+    ...(record.peerTransport ? { peerTransport: record.peerTransport } : {}),
     rawStdoutTail: "",
     rawStderrTail: "",
     stdoutLineBuffer: "",
@@ -6127,25 +6314,42 @@ async function handleInspect(
     },
     pluginSlashCommands: PLUGIN_SLASH_COMMANDS,
     sessions: includeHistory ? all : liveSessions,
+    rooms: listPeerRoomSummaries(),
     ...(includeHistory ? { historyCount: historySummaries.length } : {})
   };
 }
 
 async function handleStart(
-  input: Record<string, unknown>,
+  rawInput: Record<string, unknown>,
   caller: CallerMetadata,
   callContext: PluginServiceContext,
-  options: { allowEmptyPrompt?: boolean; autoFocus?: boolean } = {}
+  options: {
+    allowEmptyPrompt?: boolean;
+    autoFocus?: boolean;
+    peerAttachment?: {
+      roomId: string;
+      alias: string;
+      role?: string;
+      transport: PeerMemberTransportMode;
+      mcpRuntime?: SessionRecord["peerMcpRuntime"];
+      initialBriefPrefix?: string;
+    };
+  } = {}
 ): Promise<Record<string, unknown>> {
+  const input = mergeAdvancedFields(rawInput);
   if (!isCliEngine(input.engine)) {
-    throw new ExternalCliPreDispatchError(`engine must be one of: ${ALL_CLI_ENGINES.join(", ")}.`);
+    throw new ExternalCliPreDispatchError(
+      `engine must be one of: ${ALL_CLI_ENGINES.join(", ")}. Example: ${START_TOOL_EXAMPLE}`
+    );
   }
   const mode: CliRunMode = input.mode === "oneshot" ? "oneshot" : "interactive";
   const prompt = asNonEmptyString(input.prompt);
   const canStartBlank = options.allowEmptyPrompt === true && mode === "interactive";
   if (!prompt && !canStartBlank) {
     throw new ExternalCliPreDispatchError(
-      mode === "oneshot" ? "oneshot 模式需要填写初始任务指令。" : "prompt must be a non-empty string."
+      mode === "oneshot"
+        ? `oneshot 模式需要填写初始任务指令。Example: ${START_TOOL_EXAMPLE}`
+        : `prompt must be a non-empty string. Example: ${START_TOOL_EXAMPLE}`
     );
   }
   await refreshRuntimeSettings(callContext);
@@ -6226,8 +6430,39 @@ async function handleStart(
 
   const now = new Date().toISOString();
   const controlWs = lifecycleContext?.workspace ?? callContext.workspace;
-  const isWorktree = !sameWorkspace(caller.workspace, controlWs);
+  const requestedIsolation: CliWorkspaceIsolation = input.isolation === "worktree" ? "worktree" : "shared";
+  const worktreeBaseRef = asNonEmptyString(input.worktreeBaseRef) ?? "HEAD";
+  const keepWorktreeOnStop = input.keepWorktreeOnStop !== false;
   const cliSessionId = `cli_${input.engine}_${randomUUID().slice(0, 10)}`;
+
+  let effectiveCwdRelative = cwdRelative;
+  let managedWorktreePath: string | undefined;
+  let worktreeBaseCommit: string | undefined;
+  if (requestedIsolation === "worktree") {
+    if (path.isAbsolute(cwdRelative)) {
+      throw new ExternalCliPreDispatchError(
+        "isolation='worktree' cannot be combined with an absolute cwd path; omit cwd or pass a repository-relative subpath."
+      );
+    }
+    const wtBroker = callContext.worktrees ?? lifecycleContext?.worktrees;
+    if (!wtBroker) {
+      throw new ExternalCliPreDispatchError(
+        "Host workspace.worktree capability is unavailable; cannot create an isolated worktree outside the tracked repository."
+      );
+    }
+    const { root: wtRoot } = await wtBroker.root();
+    const targetWtDir = path.join(wtRoot, cliSessionId);
+    const created = await createManagedGitWorktree(callContext.process, caller.workspace, targetWtDir, worktreeBaseRef);
+    if (!created.ok || !created.worktreePath) {
+      throw new ExternalCliPreDispatchError(created.error ?? "Failed to create isolated git worktree.");
+    }
+    managedWorktreePath = created.worktreePath;
+    worktreeBaseCommit = created.baseCommit;
+    effectiveCwdRelative = cwdRelative === "." ? managedWorktreePath : path.join(managedWorktreePath, cwdRelative);
+  }
+
+  const isWorktree = Boolean(managedWorktreePath) || !sameWorkspace(caller.workspace, controlWs);
+  const peerAtt = options.peerAttachment;
   const session: SessionRecord = {
     cliSessionId,
     engine: input.engine,
@@ -6236,8 +6471,22 @@ async function handleStart(
     ...(label ? { label } : {}),
     processId: "",
     executionWorkspace: caller.workspace,
-    cwdRelative,
+    cwdRelative: effectiveCwdRelative,
     isWorktree,
+    isolation: isWorktree ? "worktree" : "shared",
+    ...(managedWorktreePath ? { managedWorktreePath } : {}),
+    ...(worktreeBaseCommit ? { worktreeBaseCommit } : {}),
+    ...(managedWorktreePath ? { keepWorktreeOnStop } : {}),
+    ...(peerAtt
+      ? {
+          roomId: peerAtt.roomId,
+          roomAlias: peerAtt.alias,
+          ...(peerAtt.role ? { roomRole: peerAtt.role } : {}),
+          peerTransport: peerAtt.transport,
+          ...(peerAtt.mcpRuntime ? { peerMcpRuntime: peerAtt.mcpRuntime } : {}),
+          ...(peerAtt.initialBriefPrefix ? { pendingHandoffPrefix: peerAtt.initialBriefPrefix } : {})
+        }
+      : {}),
     ...(caller.sessionId ? { ownerSessionId: caller.sessionId } : {}),
     ...(caller.runId ? { ownerRunId: caller.runId } : {}),
     ...(caller.agentId ? { ownerAgentId: caller.agentId } : {}),
@@ -6305,13 +6554,20 @@ async function handleStart(
       .catch(() => undefined);
   }
 
-  await launchEngineProcess(session, callContext, {
-    ...(prompt ? { prompt } : {}),
-    ...(resumeSessionId ? { resumeSessionId } : {}),
-    turnTrigger: resumeSessionId ? "resume" : "initial",
-    ...(clientMsgId ? { clientMsgId } : {}),
-    ...(attachments ? { attachments } : {})
-  });
+  try {
+    await launchEngineProcess(session, callContext, {
+      ...(prompt ? { prompt } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      turnTrigger: resumeSessionId ? "resume" : "initial",
+      ...(clientMsgId ? { clientMsgId } : {}),
+      ...(attachments ? { attachments } : {})
+    });
+  } catch (launchError) {
+    if (managedWorktreePath && launchError instanceof ExternalCliPreDispatchError) {
+      await removeManagedGitWorktree(callContext.process, caller.workspace, managedWorktreePath).catch(() => undefined);
+    }
+    throw launchError;
+  }
 
   if (unsupportedOptions.length > 0) {
     recordEvent(
@@ -6510,6 +6766,7 @@ async function handleSteer(
   const attachments = parseAttachments(input.attachments);
   const clientMsgId = asNonEmptyString(input.clientMsgId);
   const fromQueue = input._fromQueue === true;
+  const fromPeer = input._fromPeer === true;
 
   const session = requireActiveOrPromotedSession(cliSessionId, true);
   const engineCap = ENGINE_CAPABILITIES[session.engine];
@@ -6620,11 +6877,13 @@ async function handleSteer(
         ? `已切换模型配置：${previousModel ?? "默认"}${previousEffort ? ` (${previousEffort})` : ""} → ${session.model ?? "默认"}${session.reasoningEffort ? ` (${session.reasoningEffort})` : ""}`
         : undefined;
 
-    const trigger: CliTranscriptTurn["trigger"] = fromQueue
-      ? "queued"
-      : session.turns.length === 0 && session.coldHistory.totalTurnCount === 0
-        ? "initial"
-        : "steer";
+    const trigger: CliTranscriptTurn["trigger"] = fromPeer
+      ? "peer"
+      : fromQueue
+        ? "queued"
+        : session.turns.length === 0 && session.coldHistory.totalTurnCount === 0
+          ? "initial"
+          : "steer";
 
     // 1. Codex interactive via shared `CodexSharedHost`
     if (session.engine === "codex" && session.mode === "interactive") {
@@ -7450,6 +7709,7 @@ async function handleStop(
         stopMode: "kill",
         remainingSharedThreads: host.activeThreadCount
       });
+      await finalizeSessionKillSideEffects(session, callContext);
     } else {
       session.executionSettled = false;
       session.lastError = stopRes.error ?? "Shared Codex host stop did not confirm execution settlement.";
@@ -7479,6 +7739,7 @@ async function handleStop(
       pushDelta(session, { kind: "interventions.set", items: [] }, true);
       pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
       recordEvent(session, "process.exited", "Claude SDK session terminated.", { stopMode: "kill" });
+      await finalizeSessionKillSideEffects(session, callContext);
     } else {
       session.executionSettled = false;
       session.lastError = stopRes.error ?? "Claude SDK stop did not confirm execution settlement.";
@@ -7507,6 +7768,7 @@ async function handleStop(
       pushDelta(session, { kind: "interventions.set", items: [] }, true);
       pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
       recordEvent(session, "process.exited", `${session.engine} ACP session terminated.`, { stopMode: "kill" });
+      await finalizeSessionKillSideEffects(session, callContext);
     } else {
       session.executionSettled = false;
       session.lastError = stopRes.error ?? `${session.engine} ACP stop did not confirm execution settlement.`;
@@ -7538,6 +7800,7 @@ async function handleStop(
       pushDelta(session, { kind: "turn.upsert", turn: projectTurnForWire(session, lastTurn) }, true);
     }
     pushDelta(session, { kind: "interventions.set", items: [] }, true);
+    await finalizeSessionKillSideEffects(session, callContext);
   }
   pushDelta(session, { kind: "session.status", summary: toRailSummary(session) }, true);
   recordEvent(session, "process.exited", `External ${session.engine} process group killed.`, {
@@ -8572,6 +8835,20 @@ async function handleDeleteSession(
     purgeSubscriptionsForSession(cliSessionId);
     dirtySessionIds.delete(cliSessionId);
 
+    const worktreeToRemove =
+      payload.removeWorktree !== false
+        ? live?.managedWorktreePath ?? historical?.managedWorktreePath
+        : undefined;
+    const worktreeRepoWs =
+      live?.executionWorkspace ?? historical?.executionWorkspace ?? lifecycleContext?.workspace ?? callContext.workspace;
+    await detachSessionFromPeerRooms(cliSessionId, callContext, "Session deleted.");
+    if (live?.peerMcpRuntime?.tokenId) {
+      await (callContext.peerBridge ?? lifecycleContext?.peerBridge)
+        ?.revokeToken(live.peerMcpRuntime.tokenId)
+        .catch(() => undefined);
+      live.peerMcpRuntime = undefined;
+    }
+
     if (live) {
       clearInteractiveIdleTimer(live);
       if (live.emitTimer) {
@@ -8583,6 +8860,9 @@ async function handleDeleteSession(
       sessions.delete(cliSessionId);
     }
     historyRecords.delete(cliSessionId);
+    if (worktreeToRemove) {
+      await removeManagedGitWorktree(callContext.process, worktreeRepoWs, worktreeToRemove).catch(() => undefined);
+    }
 
     const remaining = listAllSessionSummaries();
     const focusChanged = focusedCliSessionId === cliSessionId;
@@ -8851,6 +9131,20 @@ function normalizeLoadedSessionRecord(
       ? { forkedFromSessionId: asNonEmptyString(entry.forkedFromSessionId) }
       : {}),
     ...(isCliEngine(entry.handoffFromEngine) ? { handoffFromEngine: entry.handoffFromEngine } : {}),
+    ...(entry.isolation === "worktree" || entry.isolation === "shared" ? { isolation: entry.isolation } : {}),
+    ...(asNonEmptyString(entry.managedWorktreePath)
+      ? { managedWorktreePath: asNonEmptyString(entry.managedWorktreePath) }
+      : {}),
+    ...(asNonEmptyString(entry.worktreeBaseCommit)
+      ? { worktreeBaseCommit: asNonEmptyString(entry.worktreeBaseCommit) }
+      : {}),
+    ...(typeof entry.keepWorktreeOnStop === "boolean" ? { keepWorktreeOnStop: entry.keepWorktreeOnStop } : {}),
+    ...(asNonEmptyString(entry.roomId) ? { roomId: asNonEmptyString(entry.roomId) } : {}),
+    ...(asNonEmptyString(entry.roomAlias) ? { roomAlias: asNonEmptyString(entry.roomAlias) } : {}),
+    ...(asNonEmptyString(entry.roomRole) ? { roomRole: asNonEmptyString(entry.roomRole) } : {}),
+    ...(entry.peerTransport === "mcp" || entry.peerTransport === "envelope"
+      ? { peerTransport: entry.peerTransport }
+      : {}),
     turns: sanitizedTurns,
     turnsColdOnDisk: entry.turnsColdOnDisk === true || (sanitizedTurns.length === 0 && coldHistory.coldPages.length > 0),
     coldHistory
@@ -8895,6 +9189,2030 @@ function withPrefsMutationGate<T>(fn: () => Promise<T>): Promise<T> {
       release();
     }
   });
+}
+
+// ============================================================================
+// Unified Peer Hub Runtime (Workflow + Envelope + Peer-Bus MCP, v0.10.0)
+// ============================================================================
+
+const MAX_PEER_ROOMS = 32;
+const MAX_LEDGER_MESSAGES_PER_ROOM = 200;
+
+type PeerRoomMemberRecord = {
+  cliSessionId: string;
+  alias: string;
+  engine: CliEngine;
+  role?: string;
+  canWrite: boolean;
+  transport: PeerMemberTransportMode;
+  transportReason?: string;
+  isolation: CliWorkspaceIsolation;
+  worktreePath?: string;
+  done: boolean;
+  briefInjected: boolean;
+  joinedAt: string;
+  tokenId?: string;
+};
+
+type PeerRoomSubscription = {
+  subscriptionId: string;
+  runId: string;
+  sessionId?: string;
+  toolCallId?: string;
+};
+
+type PeerRoomRecord = {
+  roomId: string;
+  title: string;
+  mode: PeerRoomMode;
+  preset?: PeerRoomPreset;
+  status: PeerRoomStatus;
+  statusReason?: string;
+  hops: number;
+  noDiffRounds: number;
+  lastGitFingerprint?: string;
+  createdAt: string;
+  updatedAt: string;
+  convergedAt?: string;
+  trippedAt?: string;
+  guards: PeerRoomGuards;
+  rules: PeerWorkflowRule[];
+  members: Map<string, PeerRoomMemberRecord>; // keyed by cliSessionId
+  ledger: PeerMessage[];
+  recentDedupe: Map<string, number>;
+  subscription?: PeerRoomSubscription;
+  wallTimer?: ReturnType<typeof setTimeout>;
+};
+
+type PendingPeerAsk = {
+  askId: string;
+  roomId: string;
+  msgId: string;
+  fromSessionId: string;
+  fromAlias: string;
+  targetSessionId: string;
+  targetAlias: string;
+  minCompletedTurns: number;
+  resolve: (result: Record<string, unknown>) => void;
+  clear: () => void;
+};
+
+const peerRooms = new Map<string, PeerRoomRecord>();
+const sessionToRoomId = new Map<string, string>();
+const peerBridgeSubjects = new Map<string, { roomId: string; cliSessionId: string; alias: string }>();
+const pendingPeerAsks = new Map<string, PendingPeerAsk>(); // keyed by askId
+const peerAskWaitFor = new Map<string, Set<string>>(); // fromSessionId -> Set<targetSessionId>
+
+function addWaitForEdge(fromId: string, toId: string): void {
+  let set = peerAskWaitFor.get(fromId);
+  if (!set) {
+    set = new Set();
+    peerAskWaitFor.set(fromId, set);
+  }
+  set.add(toId);
+}
+
+function removeWaitForEdge(fromId: string, toId: string): void {
+  const set = peerAskWaitFor.get(fromId);
+  if (!set) return;
+  set.delete(toId);
+  if (set.size === 0) peerAskWaitFor.delete(fromId);
+}
+
+function clearPeerRoomTimer(room: PeerRoomRecord): void {
+  if (room.wallTimer) {
+    clearTimeout(room.wallTimer);
+    room.wallTimer = undefined;
+  }
+}
+
+function armPeerRoomWallTimer(room: PeerRoomRecord): void {
+  clearPeerRoomTimer(room);
+  if (room.status !== "active") return;
+  const elapsed = Math.max(0, Date.now() - Date.parse(room.createdAt));
+  const remaining = Math.max(100, room.guards.maxWallTimeMs - elapsed);
+  room.wallTimer = setTimeout(() => {
+    room.wallTimer = undefined;
+    if (room.status !== "active") return;
+    tripPeerRoom(room, `Room wall-time limit reached (${Math.round(room.guards.maxWallTimeMs / 1000)}s).`);
+  }, remaining);
+  room.wallTimer.unref?.();
+}
+
+function findRoomMemberByAlias(room: PeerRoomRecord, alias: string): PeerRoomMemberRecord | undefined {
+  const target = alias.trim().toLowerCase();
+  for (const m of room.members.values()) {
+    if (m.alias.toLowerCase() === target) return m;
+  }
+  return undefined;
+}
+
+function resolveMemberStatus(member: PeerRoomMemberRecord): CliSessionStatus {
+  const live = sessions.get(member.cliSessionId);
+  if (live) return live.status;
+  const hist = historyRecords.get(member.cliSessionId);
+  if (hist) return hist.status;
+  return "exited";
+}
+
+function toPeerRoomSummary(room: PeerRoomRecord): PeerRoomSummary {
+  const members: PeerRoomMemberSummary[] = [...room.members.values()].map((m) => ({
+    cliSessionId: m.cliSessionId,
+    alias: m.alias,
+    engine: m.engine,
+    ...(m.role ? { role: m.role } : {}),
+    canWrite: m.canWrite,
+    transport: m.transport,
+    ...(m.transportReason ? { transportReason: m.transportReason } : {}),
+    status: resolveMemberStatus(m),
+    isolation: m.isolation,
+    ...(m.worktreePath ? { worktreePath: m.worktreePath } : {}),
+    ...(m.done ? { done: true } : {}),
+    joinedAt: m.joinedAt
+  }));
+  let pendingAskCount = 0;
+  for (const ask of pendingPeerAsks.values()) {
+    if (ask.roomId === room.roomId) pendingAskCount += 1;
+  }
+  const lastMessage = room.ledger[room.ledger.length - 1];
+  return {
+    roomId: room.roomId,
+    title: room.title,
+    mode: room.mode,
+    ...(room.preset ? { preset: room.preset } : {}),
+    status: room.status,
+    ...(room.statusReason ? { statusReason: room.statusReason } : {}),
+    hops: room.hops,
+    maxHops: room.guards.maxHops,
+    noDiffRounds: room.noDiffRounds,
+    createdAt: room.createdAt,
+    updatedAt: room.updatedAt,
+    ...(room.convergedAt ? { convergedAt: room.convergedAt } : {}),
+    ...(room.trippedAt ? { trippedAt: room.trippedAt } : {}),
+    guards: { ...room.guards },
+    rules: room.rules.map((r) => ({ ...r })),
+    members,
+    messageCount: room.ledger.length,
+    ...(lastMessage ? { lastMessage } : {}),
+    pendingAskCount,
+    ...(room.subscription
+      ? {
+          subscriptionId: room.subscription.subscriptionId,
+          waitRef: buildSubscriptionWaitRef(room.subscription.subscriptionId)
+        }
+      : {})
+  };
+}
+
+function listPeerRoomSummaries(): PeerRoomSummary[] {
+  return [...peerRooms.values()]
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .map(toPeerRoomSummary);
+}
+
+function serializePeerRoomsForCheckpoint(): PeerPersistedRoomRecord[] {
+  return [...peerRooms.values()]
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .slice(0, MAX_PEER_ROOMS)
+    .map((room) => ({
+      roomId: room.roomId,
+      title: room.title,
+      mode: room.mode,
+      ...(room.preset ? { preset: room.preset } : {}),
+      status: room.status,
+      ...(room.statusReason ? { statusReason: room.statusReason } : {}),
+      hops: room.hops,
+      noDiffRounds: room.noDiffRounds,
+      ...(room.lastGitFingerprint ? { lastGitFingerprint: room.lastGitFingerprint } : {}),
+      createdAt: room.createdAt,
+      updatedAt: room.updatedAt,
+      ...(room.convergedAt ? { convergedAt: room.convergedAt } : {}),
+      ...(room.trippedAt ? { trippedAt: room.trippedAt } : {}),
+      guards: { ...room.guards },
+      rules: room.rules.map((r) => ({ ...r })),
+      members: [...room.members.values()].map((m) => ({
+        cliSessionId: m.cliSessionId,
+        alias: m.alias,
+        engine: m.engine,
+        ...(m.role ? { role: m.role } : {}),
+        canWrite: m.canWrite,
+        transport: m.transport,
+        ...(m.transportReason ? { transportReason: m.transportReason } : {}),
+        isolation: m.isolation,
+        ...(m.worktreePath ? { worktreePath: m.worktreePath } : {}),
+        done: m.done,
+        briefInjected: m.briefInjected,
+        joinedAt: m.joinedAt
+      })),
+      ledger: room.ledger.slice(-MAX_LEDGER_MESSAGES_PER_ROOM)
+    }));
+}
+
+function hydratePeerRoomsFromCheckpoint(rawValue: unknown): void {
+  const rawObj = asObject(rawValue);
+  const items = Array.isArray(rawObj.rooms) ? rawObj.rooms : [];
+  peerRooms.clear();
+  sessionToRoomId.clear();
+  for (const item of items) {
+    const rec = asObject(item);
+    const roomId = asNonEmptyString(rec.roomId);
+    const title = asNonEmptyString(rec.title);
+    if (!roomId || !title) continue;
+    const mode: PeerRoomMode = isPeerRoomMode(rec.mode) ? rec.mode : "hybrid";
+    const preset = isPeerRoomPreset(rec.preset) ? rec.preset : undefined;
+    const rawStatus = asNonEmptyString(rec.status);
+    const status: PeerRoomStatus =
+      rawStatus === "active" ||
+      rawStatus === "paused" ||
+      rawStatus === "converged" ||
+      rawStatus === "tripped" ||
+      rawStatus === "closed"
+        ? rawStatus === "active"
+          ? "paused" // After service restart, require explicit resume before auto-forwarding.
+          : rawStatus
+        : "closed";
+    const members = new Map<string, PeerRoomMemberRecord>();
+    const rawMembers = Array.isArray(rec.members) ? rec.members : [];
+    for (const rm of rawMembers) {
+      const mr = asObject(rm);
+      const cliSessionId = asNonEmptyString(mr.cliSessionId);
+      const alias = asNonEmptyString(mr.alias);
+      if (!cliSessionId || !alias || !isCliEngine(mr.engine)) continue;
+      members.set(cliSessionId, {
+        cliSessionId,
+        alias,
+        engine: mr.engine,
+        ...(asNonEmptyString(mr.role) ? { role: asNonEmptyString(mr.role) } : {}),
+        canWrite: mr.canWrite !== false,
+        transport: mr.transport === "mcp" ? "mcp" : "envelope",
+        ...(asNonEmptyString(mr.transportReason) ? { transportReason: asNonEmptyString(mr.transportReason) } : {}),
+        isolation: mr.isolation === "worktree" ? "worktree" : "shared",
+        ...(asNonEmptyString(mr.worktreePath) ? { worktreePath: asNonEmptyString(mr.worktreePath) } : {}),
+        done: mr.done === true,
+        briefInjected: mr.briefInjected === true,
+        joinedAt: asNonEmptyString(mr.joinedAt) ?? new Date().toISOString()
+      });
+      if (status !== "closed") {
+        sessionToRoomId.set(cliSessionId, roomId);
+      }
+    }
+    const rawRules = Array.isArray(rec.rules) ? rec.rules : [];
+    const rules: PeerWorkflowRule[] = rawRules
+      .map((rr) => {
+        const ro = asObject(rr);
+        const from = asNonEmptyString(ro.from);
+        const to = asNonEmptyString(ro.to);
+        if (!from || !to) return undefined;
+        return {
+          from,
+          to,
+          on: isPeerWorkflowTrigger(ro.on) ? ro.on : "turn_completed",
+          ...(asNonEmptyString(ro.template) ? { template: asNonEmptyString(ro.template) } : {})
+        };
+      })
+      .filter((x): x is PeerWorkflowRule => Boolean(x));
+    const ledger = Array.isArray(rec.ledger)
+      ? (rec.ledger as PeerMessage[]).slice(-MAX_LEDGER_MESSAGES_PER_ROOM)
+      : [];
+    peerRooms.set(roomId, {
+      roomId,
+      title,
+      mode,
+      ...(preset ? { preset } : {}),
+      status,
+      ...(rawStatus === "active"
+        ? { statusReason: "Paused after plugin service restart; call room(action='resume') or click Resume to continue." }
+        : asNonEmptyString(rec.statusReason)
+          ? { statusReason: asNonEmptyString(rec.statusReason) }
+          : {}),
+      hops: typeof rec.hops === "number" && Number.isFinite(rec.hops) ? Math.max(0, Math.floor(rec.hops)) : 0,
+      noDiffRounds:
+        typeof rec.noDiffRounds === "number" && Number.isFinite(rec.noDiffRounds)
+          ? Math.max(0, Math.floor(rec.noDiffRounds))
+          : 0,
+      ...(asNonEmptyString(rec.lastGitFingerprint) ? { lastGitFingerprint: asNonEmptyString(rec.lastGitFingerprint) } : {}),
+      createdAt: asNonEmptyString(rec.createdAt) ?? new Date().toISOString(),
+      updatedAt: asNonEmptyString(rec.updatedAt) ?? new Date().toISOString(),
+      ...(asNonEmptyString(rec.convergedAt) ? { convergedAt: asNonEmptyString(rec.convergedAt) } : {}),
+      ...(asNonEmptyString(rec.trippedAt) ? { trippedAt: asNonEmptyString(rec.trippedAt) } : {}),
+      guards: normalizePeerRoomGuards(rec.guards),
+      rules,
+      members,
+      ledger,
+      recentDedupe: new Map()
+    });
+  }
+}
+
+function emitPeerRoomUpdated(room: PeerRoomRecord, latestMessage?: PeerMessage): void {
+  const ctx = lifecycleContext;
+  if (!ctx) return;
+  void safeEmitEvent(
+    ctx,
+    "room.updated",
+    toStrictJsonValue({
+      room: toPeerRoomSummary(room),
+      ...(latestMessage ? { message: latestMessage } : {}),
+      rooms: listPeerRoomSummaries()
+    })
+  );
+}
+
+function wakePeerRoomSubscriber(
+  room: PeerRoomRecord,
+  reason: "converged" | "tripped" | "needs_intervention" | "member_failed" | "member_exited" | "closed",
+  detail: Record<string, unknown> = {}
+): void {
+  const sub = room.subscription;
+  const ctx = lifecycleContext;
+  if (!sub || !ctx) return;
+  const isClosed = reason === "converged" || reason === "tripped" || reason === "closed";
+  if (isClosed) {
+    room.subscription = undefined;
+  }
+  const waitRef = buildSubscriptionWaitRef(sub.subscriptionId);
+  const summary = toPeerRoomSummary(room);
+  const recentLedger = room.ledger.slice(-8).map((m) => ({
+    msgId: m.msgId,
+    from: m.fromAlias,
+    to: m.toAlias,
+    kind: m.kind,
+    ...(m.verdict ? { verdict: m.verdict } : {}),
+    transport: m.transport,
+    hop: m.hop,
+    body: truncateText(m.body, 1_200),
+    createdAt: m.createdAt
+  }));
+  const payload = toStrictJsonValue({
+    subscriptionId: sub.subscriptionId,
+    waitRef,
+    roomId: room.roomId,
+    title: room.title,
+    reason,
+    subscriptionClosed: isClosed,
+    roomStatus: room.status,
+    ...(room.statusReason ? { statusReason: room.statusReason } : {}),
+    hops: room.hops,
+    maxHops: room.guards.maxHops,
+    members: summary.members,
+    recentMessages: recentLedger,
+    ...detail
+  });
+  void safeEmitEvent(ctx, "cli.room.updated", payload);
+  if (ctx.sessionWake && sub.runId) {
+    void ctx.sessionWake
+      .wake({
+        subscriptionId: sub.subscriptionId,
+        runId: sub.runId,
+        ...(sub.sessionId ? { sessionId: sub.sessionId } : {}),
+        ...(sub.toolCallId ? { toolCallId: sub.toolCallId } : {}),
+        topic: "cli.room.updated",
+        payload
+      })
+      .catch(() => undefined);
+  }
+}
+
+function cancelPendingAsksForSession(cliSessionId: string, reason: string): void {
+  for (const [askId, ask] of [...pendingPeerAsks.entries()]) {
+    if (ask.targetSessionId === cliSessionId || ask.fromSessionId === cliSessionId) {
+      ask.clear();
+      pendingPeerAsks.delete(askId);
+      removeWaitForEdge(ask.fromSessionId, ask.targetSessionId);
+      ask.resolve({ ok: false, error: reason, askId, msgId: ask.msgId });
+    }
+  }
+}
+
+function cancelPendingAsksForRoom(roomId: string, reason: string): void {
+  for (const [askId, ask] of [...pendingPeerAsks.entries()]) {
+    if (ask.roomId === roomId) {
+      ask.clear();
+      pendingPeerAsks.delete(askId);
+      removeWaitForEdge(ask.fromSessionId, ask.targetSessionId);
+      ask.resolve({ ok: false, error: reason, askId, msgId: ask.msgId });
+    }
+  }
+}
+
+function appendPeerMessageBlock(
+  session: SessionRecord,
+  msg: PeerMessage,
+  direction: "outbound" | "inbound",
+  peerSessionId: string | undefined,
+  maxHops: number
+): void {
+  const now = msg.createdAt;
+  const turn =
+    session.turns[session.turns.length - 1] ??
+    startTranscriptTurn(session, "peer", `${msg.fromAlias} → ${msg.toAlias}: ${truncateText(msg.body, 160)}`);
+  const block: CliTranscriptBlock = {
+    id: `blk_${turn.turnIndex}_peer_${msg.msgId}_${direction}`,
+    turnIndex: turn.turnIndex,
+    kind: "peer_message",
+    status: "completed",
+    title: `${msg.fromAlias} → ${msg.toAlias}`,
+    text: truncateText(msg.body, MAX_BLOCK_TEXT_CHARS),
+    meta: {
+      roomId: msg.roomId,
+      msgId: msg.msgId,
+      fromAlias: msg.fromAlias,
+      toAlias: msg.toAlias,
+      kind: msg.kind,
+      ...(msg.verdict ? { verdict: msg.verdict } : {}),
+      transport: msg.transport,
+      hop: msg.hop,
+      maxHops,
+      direction,
+      ...(peerSessionId ? { peerSessionId } : {}),
+      ...(msg.replyToMsgId ? { replyToMsgId: msg.replyToMsgId } : {})
+    },
+    startedAt: now,
+    updatedAt: now
+  };
+  turn.blocks.push(block);
+  pushDelta(session, { kind: "block.upsert", turnIndex: turn.turnIndex, block: projectBlockForWire(session, block) }, true);
+  recordEvent(
+    session,
+    "peer.message",
+    `[${direction === "outbound" ? "发出" : "收到"} · ${msg.transport} · Hop ${msg.hop}/${maxHops}] ${msg.fromAlias} → ${msg.toAlias} (${msg.kind}${msg.verdict ? `/${msg.verdict}` : ""}): ${truncateText(msg.body, 160)}`,
+    {
+      roomId: msg.roomId,
+      msgId: msg.msgId,
+      fromAlias: msg.fromAlias,
+      toAlias: msg.toAlias,
+      kind: msg.kind,
+      ...(msg.verdict ? { verdict: msg.verdict } : {}),
+      transport: msg.transport,
+      hop: msg.hop,
+      direction
+    }
+  );
+}
+
+function convergePeerRoom(room: PeerRoomRecord, reason: string, finalSummary?: string, verdict?: PeerReviewVerdict): void {
+  if (room.status === "converged" || room.status === "closed") return;
+  const now = new Date().toISOString();
+  room.status = "converged";
+  room.statusReason = reason;
+  room.convergedAt = now;
+  room.updatedAt = now;
+  clearPeerRoomTimer(room);
+  cancelPendingAsksForRoom(room.roomId, `Room converged: ${reason}`);
+  schedulePersist({ rooms: true });
+  emitPeerRoomUpdated(room);
+  wakePeerRoomSubscriber(room, "converged", {
+    ...(finalSummary ? { finalSummary: truncateText(finalSummary, 4_000) } : {}),
+    ...(verdict ? { verdict } : {})
+  });
+}
+
+function tripPeerRoom(room: PeerRoomRecord, reason: string): void {
+  if (room.status === "tripped" || room.status === "converged" || room.status === "closed") return;
+  const now = new Date().toISOString();
+  room.status = "tripped";
+  room.statusReason = reason;
+  room.trippedAt = now;
+  room.updatedAt = now;
+  clearPeerRoomTimer(room);
+  cancelPendingAsksForRoom(room.roomId, `Room guardrail tripped: ${reason}`);
+  schedulePersist({ rooms: true });
+  emitPeerRoomUpdated(room);
+  wakePeerRoomSubscriber(room, "tripped", { guardrailReason: reason });
+}
+
+function pausePeerRoom(room: PeerRoomRecord, reason: string): void {
+  if (room.status === "closed" || room.status === "converged" || room.status === "paused") return;
+  room.status = "paused";
+  room.statusReason = reason;
+  room.updatedAt = new Date().toISOString();
+  clearPeerRoomTimer(room);
+  schedulePersist({ rooms: true });
+  emitPeerRoomUpdated(room);
+}
+
+function ensureMemberBriefPrefix(room: PeerRoomRecord, member: PeerRoomMemberRecord): string {
+  if (member.briefInjected) return "";
+  member.briefInjected = true;
+  const roster = [...room.members.values()].map((m) => ({
+    alias: m.alias,
+    engine: m.engine,
+    ...(m.role ? { role: m.role } : {}),
+    canWrite: m.canWrite
+  }));
+  return `${buildPeerMemberSystemBrief({
+    roomId: room.roomId,
+    title: room.title,
+    mode: room.mode,
+    maxHops: room.guards.maxHops,
+    self: {
+      alias: member.alias,
+      ...(member.role ? { role: member.role } : {}),
+      canWrite: member.canWrite,
+      transport: member.transport,
+      ...(member.worktreePath ? { worktreePath: member.worktreePath } : {})
+    },
+    members: roster,
+    rules: room.rules
+  })}\n\n---\n\n`;
+}
+
+async function deliverPeerMessage(
+  room: PeerRoomRecord,
+  input: {
+    fromAlias: string;
+    fromSessionId?: string;
+    toAlias: string;
+    kind: PeerMessageKind;
+    verdict?: PeerReviewVerdict;
+    transport: PeerTransport;
+    body: string;
+    replyToMsgId?: string;
+    ruleTemplate?: string;
+    askMode?: boolean;
+    countHop?: boolean;
+    skipTargetDispatch?: boolean;
+  },
+  callContext: PluginServiceContext
+): Promise<{
+  ok: boolean;
+  deduped?: boolean;
+  tripped?: boolean;
+  converged?: boolean;
+  error?: string;
+  message?: PeerMessage;
+  deliveries?: Array<{ alias: string; cliSessionId: string; queued?: boolean; deliveryMode?: string; error?: string }>;
+}> {
+  if (room.status !== "active" && input.transport !== "human") {
+    return {
+      ok: false,
+      error: `Room ${room.roomId} is '${room.status}' (${room.statusReason ?? "not active"}); peer delivery blocked.`
+    };
+  }
+  const nowMs = Date.now();
+  if (input.transport !== "human" && nowMs - Date.parse(room.createdAt) > room.guards.maxWallTimeMs) {
+    tripPeerRoom(room, `Room wall-time limit reached (${Math.round(room.guards.maxWallTimeMs / 1000)}s).`);
+    return { ok: false, tripped: true, error: room.statusReason };
+  }
+
+  const trimmedBody = truncateText(input.body.trim(), 12_000);
+  if (!trimmedBody && input.kind !== "done") {
+    return { ok: false, error: "Peer message body must be non-empty." };
+  }
+
+  // Handle explicit completion (`kind === "done"`) first without wasting a hop.
+  if (input.kind === "done") {
+    const senderMember = input.fromSessionId ? room.members.get(input.fromSessionId) : findRoomMemberByAlias(room, input.fromAlias);
+    if (senderMember) senderMember.done = true;
+    const msg: PeerMessage = {
+      msgId: `pmsg_${randomUUID().slice(0, 10)}`,
+      roomId: room.roomId,
+      fromAlias: input.fromAlias,
+      ...(input.fromSessionId ? { fromSessionId: input.fromSessionId } : {}),
+      toAlias: input.toAlias || "*",
+      toSessionIds: [],
+      kind: "done",
+      ...(input.verdict ? { verdict: input.verdict } : {}),
+      transport: input.transport,
+      hop: room.hops,
+      body: trimmedBody || "Completed.",
+      ...(input.replyToMsgId ? { replyToMsgId: input.replyToMsgId } : {}),
+      createdAt: new Date(nowMs).toISOString()
+    };
+    room.ledger.push(msg);
+    if (room.ledger.length > MAX_LEDGER_MESSAGES_PER_ROOM) {
+      room.ledger.splice(0, room.ledger.length - MAX_LEDGER_MESSAGES_PER_ROOM);
+    }
+    room.updatedAt = msg.createdAt;
+    if (input.fromSessionId) {
+      const fromSess = sessions.get(input.fromSessionId);
+      if (fromSess) appendPeerMessageBlock(fromSess, msg, "outbound", undefined, room.guards.maxHops);
+    }
+    convergePeerRoom(
+      room,
+      `Member '${input.fromAlias}' signalled done${input.verdict ? ` (${input.verdict})` : ""}.`,
+      msg.body,
+      input.verdict
+    );
+    return { ok: true, converged: true, message: msg, deliveries: [] };
+  }
+
+  // Deduplication window guardrail
+  if (room.guards.dedupeWindowMs > 0 && input.transport !== "human" && !input.skipTargetDispatch) {
+    for (const [k, ts] of room.recentDedupe.entries()) {
+      if (nowMs - ts > room.guards.dedupeWindowMs) room.recentDedupe.delete(k);
+    }
+    const dedupeKey = buildPeerMessageDedupeKey({
+      fromAlias: input.fromAlias,
+      toAlias: input.toAlias,
+      kind: input.kind,
+      ...(input.verdict ? { verdict: input.verdict } : {}),
+      body: trimmedBody
+    });
+    const lastSeen = room.recentDedupe.get(dedupeKey);
+    if (lastSeen !== undefined && nowMs - lastSeen <= room.guards.dedupeWindowMs) {
+      return { ok: true, deduped: true, deliveries: [] };
+    }
+    room.recentDedupe.set(dedupeKey, nowMs);
+  }
+
+  // Resolve target members
+  let targets: PeerRoomMemberRecord[];
+  if (input.toAlias === "*") {
+    targets = [...room.members.values()].filter((m) => m.cliSessionId !== input.fromSessionId);
+  } else {
+    const matched = findRoomMemberByAlias(room, input.toAlias);
+    if (!matched) {
+      const known = [...room.members.values()].map((m) => m.alias).join(", ");
+      return { ok: false, error: `Unknown peer alias '${input.toAlias}'. Active aliases: ${known}` };
+    }
+    if (matched.cliSessionId === input.fromSessionId) {
+      return { ok: false, error: `Cannot route a peer message to self ('${matched.alias}').` };
+    }
+    targets = [matched];
+  }
+  if (targets.length === 0) {
+    return { ok: false, error: "No recipient peers available in this room." };
+  }
+
+  const shouldCountHop = input.countHop !== false && input.transport !== "human" && !input.skipTargetDispatch;
+  if (shouldCountHop && room.hops >= room.guards.maxHops) {
+    tripPeerRoom(room, `Room maxHops limit reached (${room.hops}/${room.guards.maxHops}).`);
+    return { ok: false, tripped: true, error: room.statusReason };
+  }
+  if (shouldCountHop) {
+    room.hops += 1;
+  }
+
+  const msg: PeerMessage = {
+    msgId: `pmsg_${randomUUID().slice(0, 10)}`,
+    roomId: room.roomId,
+    fromAlias: input.fromAlias,
+    ...(input.fromSessionId ? { fromSessionId: input.fromSessionId } : {}),
+    toAlias: input.toAlias,
+    toSessionIds: targets.map((t) => t.cliSessionId),
+    kind: input.kind,
+    ...(input.verdict ? { verdict: input.verdict } : {}),
+    transport: input.transport,
+    hop: room.hops,
+    body: trimmedBody,
+    ...(input.replyToMsgId ? { replyToMsgId: input.replyToMsgId } : {}),
+    createdAt: new Date(nowMs).toISOString()
+  };
+
+  room.ledger.push(msg);
+  if (room.ledger.length > MAX_LEDGER_MESSAGES_PER_ROOM) {
+    room.ledger.splice(0, room.ledger.length - MAX_LEDGER_MESSAGES_PER_ROOM);
+  }
+  room.updatedAt = msg.createdAt;
+
+  if (input.fromSessionId) {
+    const senderSession = sessions.get(input.fromSessionId);
+    if (senderSession) {
+      appendPeerMessageBlock(senderSession, msg, "outbound", targets[0]?.cliSessionId, room.guards.maxHops);
+    }
+  }
+
+  const deliveries: Array<{ alias: string; cliSessionId: string; queued?: boolean; deliveryMode?: string; error?: string }> = [];
+  if (!input.skipTargetDispatch) {
+    const dispatchCtx = lifecycleContext ?? callContext;
+    for (const target of targets) {
+      try {
+        const briefPrefix = ensureMemberBriefPrefix(room, target);
+        const promptBody =
+          briefPrefix +
+          buildForwardedPeerPrompt(msg, room.guards.maxHops, {
+            ...(input.ruleTemplate ? { ruleTemplate: input.ruleTemplate } : {}),
+            ...(input.askMode ? { askMode: true } : {})
+          });
+        const steerRes = await handleSteer(
+          {
+            cliSessionId: target.cliSessionId,
+            message: promptBody,
+            strategy: "auto",
+            autoSubscribe: false,
+            _fromPeer: true
+          },
+          dispatchCtx
+        );
+        const targetSession = sessions.get(target.cliSessionId);
+        if (targetSession) {
+          appendPeerMessageBlock(targetSession, msg, "inbound", input.fromSessionId, room.guards.maxHops);
+        }
+        deliveries.push({
+          alias: target.alias,
+          cliSessionId: target.cliSessionId,
+          queued: steerRes.queued === true,
+          ...(typeof steerRes.deliveryMode === "string" ? { deliveryMode: steerRes.deliveryMode } : {})
+        });
+      } catch (err) {
+        deliveries.push({
+          alias: target.alias,
+          cliSessionId: target.cliSessionId,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    }
+  } else {
+    for (const target of targets) {
+      const targetSession = sessions.get(target.cliSessionId);
+      if (targetSession) {
+        appendPeerMessageBlock(targetSession, msg, "inbound", input.fromSessionId, room.guards.maxHops);
+      }
+      deliveries.push({ alias: target.alias, cliSessionId: target.cliSessionId, deliveryMode: "peer_ask.reply" });
+    }
+  }
+
+  schedulePersist({ rooms: true });
+  emitPeerRoomUpdated(room, msg);
+  return { ok: true, message: msg, deliveries };
+}
+
+async function dispatchPeerMcpTool(
+  callerSessionId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+  callContext: PluginServiceContext
+): Promise<Record<string, unknown>> {
+  const roomId = sessionToRoomId.get(callerSessionId);
+  const room = roomId ? peerRooms.get(roomId) : undefined;
+  const self = room?.members.get(callerSessionId);
+  if (!room || !self) {
+    return { ok: false, error: "This CLI session is not currently attached to an active CoTree Peer Room." };
+  }
+
+  switch (toolName) {
+    case "peer_list": {
+      const summary = toPeerRoomSummary(room);
+      return {
+        ok: true,
+        roomId: room.roomId,
+        title: room.title,
+        status: room.status,
+        mode: room.mode,
+        you: self.alias,
+        hops: room.hops,
+        maxHops: room.guards.maxHops,
+        members: summary.members
+      };
+    }
+
+    case "peer_inbox": {
+      const limit = asBoundedInt(args.limit, 20, 1, 100);
+      const onlyForMe = args.onlyForMe === true;
+      const filtered = onlyForMe
+        ? room.ledger.filter(
+            (m) =>
+              m.toAlias === "*" ||
+              m.toAlias.toLowerCase() === self.alias.toLowerCase() ||
+              m.toSessionIds.includes(callerSessionId)
+          )
+        : room.ledger;
+      return {
+        ok: true,
+        roomId: room.roomId,
+        status: room.status,
+        hops: room.hops,
+        maxHops: room.guards.maxHops,
+        messages: filtered.slice(-limit)
+      };
+    }
+
+    case "peer_send": {
+      const to = asNonEmptyString(args.to);
+      const message = asNonEmptyString(args.message);
+      if (!to || !message) return { ok: false, error: "peer_send requires non-empty 'to' and 'message'." };
+      const kind: PeerMessageKind = isPeerMessageKind(args.kind) ? args.kind : "request";
+      const verdict = isPeerReviewVerdict(args.verdict) ? args.verdict : undefined;
+      const replyToMsgId = asNonEmptyString(args.replyTo);
+      const delivered = await deliverPeerMessage(
+        room,
+        {
+          fromAlias: self.alias,
+          fromSessionId: callerSessionId,
+          toAlias: to,
+          kind,
+          ...(verdict ? { verdict } : {}),
+          transport: "mcp",
+          body: message,
+          ...(replyToMsgId ? { replyToMsgId } : {})
+        },
+        callContext
+      );
+      return {
+        ok: delivered.ok,
+        ...(delivered.deduped ? { deduped: true } : {}),
+        ...(delivered.converged ? { converged: true } : {}),
+        ...(delivered.tripped ? { tripped: true } : {}),
+        ...(delivered.error ? { error: delivered.error } : {}),
+        ...(delivered.message ? { msgId: delivered.message.msgId, hop: delivered.message.hop } : {}),
+        maxHops: room.guards.maxHops,
+        roomStatus: room.status,
+        ...(delivered.deliveries ? { deliveries: delivered.deliveries } : {})
+      };
+    }
+
+    case "peer_ask": {
+      const to = asNonEmptyString(args.to);
+      const message = asNonEmptyString(args.message);
+      if (!to || !message) return { ok: false, error: "peer_ask requires non-empty 'to' and 'message'." };
+      if (to === "*") {
+        return { ok: false, error: "peer_ask requires a single target alias (use peer_send for broadcast '*')." };
+      }
+      const target = findRoomMemberByAlias(room, to);
+      if (!target) {
+        const known = [...room.members.values()].map((m) => m.alias).join(", ");
+        return { ok: false, error: `Unknown peer alias '${to}'. Active aliases: ${known}` };
+      }
+      const cycleCheck = detectAskDeadlock(peerAskWaitFor, callerSessionId, target.cliSessionId);
+      if (cycleCheck.deadlock) {
+        const cycleAliases = (cycleCheck.cycle ?? []).map((id) => room.members.get(id)?.alias ?? id);
+        return {
+          ok: false,
+          deadlock: true,
+          cycle: cycleAliases,
+          error: `Deadlock avoided: blocking peer_ask (${cycleAliases.join(" -> ")}) would form a wait cycle. Reply to the caller first or use asynchronous peer_send instead.`
+        };
+      }
+      const targetSession = sessions.get(target.cliSessionId);
+      const baselineCompleted = targetSession?.completedTurns ?? 0;
+      const kind: PeerMessageKind =
+        args.kind === "review" || args.kind === "handoff" ? args.kind : "request";
+      const timeoutSec = asBoundedInt(args.timeoutSec, 180, 5, 540);
+      const delivered = await deliverPeerMessage(
+        room,
+        {
+          fromAlias: self.alias,
+          fromSessionId: callerSessionId,
+          toAlias: target.alias,
+          kind,
+          transport: "mcp",
+          body: message,
+          askMode: true
+        },
+        callContext
+      );
+      if (!delivered.ok || !delivered.message) {
+        return {
+          ok: false,
+          ...(delivered.tripped ? { tripped: true } : {}),
+          error: delivered.error ?? "Failed to deliver peer_ask message."
+        };
+      }
+      const deliveryErr = delivered.deliveries?.[0]?.error;
+      if (deliveryErr) {
+        return { ok: false, error: `Failed to steer peer '${target.alias}': ${deliveryErr}` };
+      }
+
+      const askId = `ask_${randomUUID().slice(0, 10)}`;
+      const sentMsg = delivered.message;
+      addWaitForEdge(callerSessionId, target.cliSessionId);
+
+      return await new Promise<Record<string, unknown>>((resolve) => {
+        let settled = false;
+        const finish = (res: Record<string, unknown>) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          pendingPeerAsks.delete(askId);
+          removeWaitForEdge(callerSessionId, target.cliSessionId);
+          resolve(res);
+        };
+        const onAbort = () =>
+          finish({ ok: false, error: "peer_ask aborted because caller disconnected or cancelled.", askId, msgId: sentMsg.msgId });
+        const timer = setTimeout(() => {
+          finish({
+            ok: false,
+            timedOut: true,
+            error: `peer_ask to '${target.alias}' timed out after ${timeoutSec}s. Use peer_inbox later to check for a late reply.`,
+            askId,
+            msgId: sentMsg.msgId
+          });
+        }, timeoutSec * 1_000);
+        timer.unref?.();
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+        pendingPeerAsks.set(askId, {
+          askId,
+          roomId: room.roomId,
+          msgId: sentMsg.msgId,
+          fromSessionId: callerSessionId,
+          fromAlias: self.alias,
+          targetSessionId: target.cliSessionId,
+          targetAlias: target.alias,
+          minCompletedTurns: baselineCompleted + 1,
+          resolve: finish,
+          clear: () => {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+          }
+        });
+      });
+    }
+
+    case "peer_done": {
+      const summary = asNonEmptyString(args.summary) ?? "Marked complete.";
+      const verdict = isPeerReviewVerdict(args.verdict) ? args.verdict : "approved";
+      const delivered = await deliverPeerMessage(
+        room,
+        {
+          fromAlias: self.alias,
+          fromSessionId: callerSessionId,
+          toAlias: "*",
+          kind: "done",
+          verdict,
+          transport: "mcp",
+          body: summary
+        },
+        callContext
+      );
+      return {
+        ok: delivered.ok,
+        converged: delivered.converged === true,
+        roomStatus: room.status,
+        hops: room.hops,
+        maxHops: room.guards.maxHops,
+        ...(delivered.message ? { msgId: delivered.message.msgId } : {})
+      };
+    }
+
+    default:
+      return { ok: false, error: `Unsupported peer MCP tool: ${toolName}` };
+  }
+}
+
+async function onSessionTurnCompletedForPeerRoom(
+  session: SessionRecord,
+  turn: CliTranscriptTurn,
+  finalText: string,
+  status: "completed" | "failed" | "interrupted"
+): Promise<void> {
+  const roomId = sessionToRoomId.get(session.cliSessionId);
+  if (!roomId) return;
+  const room = peerRooms.get(roomId);
+  const member = room?.members.get(session.cliSessionId);
+  const ctx = lifecycleContext;
+  if (!room || !member || !ctx) return;
+
+  // 1. Resolve any pending blocking `peer_ask` targeting this session's turn.
+  const matchingAsk = [...pendingPeerAsks.values()].find(
+    (ask) =>
+      ask.roomId === room.roomId &&
+      ask.targetSessionId === session.cliSessionId &&
+      (turn.prompt.includes(ask.msgId) || session.completedTurns >= ask.minCompletedTurns)
+  );
+  if (matchingAsk) {
+    matchingAsk.clear();
+    pendingPeerAsks.delete(matchingAsk.askId);
+    removeWaitForEdge(matchingAsk.fromSessionId, matchingAsk.targetSessionId);
+    if (status === "completed") {
+      const parsed = parsePeerEnvelopes(finalText);
+      const replyBody = parsed.envelopes[0]?.body ?? (parsed.strippedText || finalText || "(empty reply)");
+      await deliverPeerMessage(
+        room,
+        {
+          fromAlias: member.alias,
+          fromSessionId: session.cliSessionId,
+          toAlias: matchingAsk.fromAlias,
+          kind: "reply",
+          ...(parsed.envelopes[0]?.verdict ? { verdict: parsed.envelopes[0].verdict } : {}),
+          transport: "mcp",
+          body: replyBody,
+          replyToMsgId: matchingAsk.msgId,
+          countHop: false,
+          skipTargetDispatch: true
+        },
+        ctx
+      );
+      matchingAsk.resolve({
+        ok: true,
+        askId: matchingAsk.askId,
+        replyToMsgId: matchingAsk.msgId,
+        from: member.alias,
+        reply: truncateText(replyBody, 12_000),
+        hops: room.hops,
+        maxHops: room.guards.maxHops,
+        roomStatus: room.status
+      });
+    } else {
+      matchingAsk.resolve({
+        ok: false,
+        askId: matchingAsk.askId,
+        replyToMsgId: matchingAsk.msgId,
+        from: member.alias,
+        error: `Peer '${member.alias}' turn ended with status '${status}'${session.lastError ? `: ${session.lastError}` : "."}`
+      });
+    }
+    return;
+  }
+
+  if (status === "failed") {
+    if (room.status === "active") {
+      pausePeerRoom(room, `Paused because member '${member.alias}' failed a turn: ${session.lastError ?? "turn failed"}.`);
+      wakePeerRoomSubscriber(room, "member_failed", {
+        memberAlias: member.alias,
+        cliSessionId: session.cliSessionId,
+        error: session.lastError ?? "turn failed"
+      });
+    }
+    return;
+  }
+  if (status !== "completed" || room.status !== "active") return;
+
+  // 2. Optional no-diff loop guardrail for writable members in Git repositories.
+  if (room.guards.maxNoDiffRounds > 0 && member.canWrite) {
+    const resolvedCwd = path.resolve(session.executionWorkspace, session.cwdRelative);
+    const fp = await computeGitWorkingTreeFingerprint(ctx.process, resolvedCwd);
+    if (fp) {
+      if (room.lastGitFingerprint && room.lastGitFingerprint === fp) {
+        room.noDiffRounds += 1;
+        if (room.noDiffRounds >= room.guards.maxNoDiffRounds) {
+          tripPeerRoom(
+            room,
+            `No-diff guardrail tripped after ${room.noDiffRounds} consecutive unchanged turns by writable member '${member.alias}'.`
+          );
+          return;
+        }
+      } else {
+        room.lastGitFingerprint = fp;
+        room.noDiffRounds = 0;
+      }
+    }
+  }
+
+  // 3. Universal Envelope routing (Scheme 1): explicit structured `<<<PEER_SEND ...>>>` blocks.
+  const { envelopes, strippedText } = parsePeerEnvelopes(finalText);
+  let routedExplicitly = false;
+  let lastReviewVerdict: PeerReviewVerdict | undefined;
+
+  for (const env of envelopes) {
+    if (room.status !== "active") return;
+    if (env.kind === "review" && env.verdict) {
+      lastReviewVerdict = env.verdict;
+    }
+    if (env.kind === "done") {
+      await deliverPeerMessage(
+        room,
+        {
+          fromAlias: member.alias,
+          fromSessionId: session.cliSessionId,
+          toAlias: env.to,
+          kind: "done",
+          ...(env.verdict ? { verdict: env.verdict } : {}),
+          transport: "envelope",
+          body: env.body,
+          ...(env.replyTo ? { replyToMsgId: env.replyTo } : {})
+        },
+        ctx
+      );
+      return;
+    }
+    if (room.mode === "workflow" && env.kind === "review" && env.verdict) {
+      // Let declarative workflow rules decide where structured review verdicts go.
+      continue;
+    }
+    const res = await deliverPeerMessage(
+      room,
+      {
+        fromAlias: member.alias,
+        fromSessionId: session.cliSessionId,
+        toAlias: env.to,
+        kind: env.kind,
+        ...(env.verdict ? { verdict: env.verdict } : {}),
+        transport: "envelope",
+        body: env.body,
+        ...(env.replyTo ? { replyToMsgId: env.replyTo } : {})
+      },
+      ctx
+    );
+    if (res.ok && !res.deduped) routedExplicitly = true;
+    if (res.tripped || res.converged) return;
+  }
+
+  // 4. Deterministic structured Workflow rules (Scheme 3).
+  if (room.mode === "mesh" || room.status !== "active") return;
+
+  if (lastReviewVerdict === "changes_requested") {
+    const matched = room.rules.filter(
+      (r) => r.from.toLowerCase() === member.alias.toLowerCase() && r.on === "review_changes_requested"
+    );
+    if (matched.length > 0 && !routedExplicitly) {
+      const reviewBody = envelopes.find((e) => e.verdict === "changes_requested")?.body ?? strippedText ?? finalText;
+      for (const rule of matched) {
+        const res = await deliverPeerMessage(
+          room,
+          {
+            fromAlias: member.alias,
+            fromSessionId: session.cliSessionId,
+            toAlias: rule.to,
+            kind: "review",
+            verdict: "changes_requested",
+            transport: "workflow",
+            body: reviewBody,
+            ...(rule.template ? { ruleTemplate: rule.template } : {})
+          },
+          ctx
+        );
+        if (res.tripped || res.converged) return;
+      }
+    }
+    return;
+  }
+
+  if (lastReviewVerdict === "approved") {
+    const matched = room.rules.filter(
+      (r) => r.from.toLowerCase() === member.alias.toLowerCase() && r.on === "review_approved"
+    );
+    const approveBody = envelopes.find((e) => e.verdict === "approved")?.body ?? strippedText ?? finalText;
+    if (matched.length > 0) {
+      for (const rule of matched) {
+        const res = await deliverPeerMessage(
+          room,
+          {
+            fromAlias: member.alias,
+            fromSessionId: session.cliSessionId,
+            toAlias: rule.to,
+            kind: "review",
+            verdict: "approved",
+            transport: "workflow",
+            body: approveBody,
+            ...(rule.template ? { ruleTemplate: rule.template } : {})
+          },
+          ctx
+        );
+        if (res.tripped || res.converged) return;
+      }
+    } else if (!routedExplicitly) {
+      convergePeerRoom(
+        room,
+        `Reviewer '${member.alias}' approved with no downstream workflow stage.`,
+        approveBody,
+        "approved"
+      );
+    }
+    return;
+  }
+
+  if (!routedExplicitly) {
+    const onCompleteRules = room.rules.filter(
+      (r) => r.from.toLowerCase() === member.alias.toLowerCase() && r.on === "turn_completed"
+    );
+    const forwardBody = (strippedText || finalText).trim();
+    if (onCompleteRules.length > 0 && forwardBody) {
+      for (const rule of onCompleteRules) {
+        const res = await deliverPeerMessage(
+          room,
+          {
+            fromAlias: member.alias,
+            fromSessionId: session.cliSessionId,
+            toAlias: rule.to,
+            kind: "handoff",
+            transport: "workflow",
+            body: forwardBody,
+            ...(rule.template ? { ruleTemplate: rule.template } : {})
+          },
+          ctx
+        );
+        if (res.tripped || res.converged) return;
+      }
+    }
+  }
+}
+
+function onSessionInterventionForPeerRoom(session: SessionRecord, intervention: CliPendingIntervention): void {
+  const roomId = sessionToRoomId.get(session.cliSessionId);
+  if (!roomId) return;
+  const room = peerRooms.get(roomId);
+  const member = room?.members.get(session.cliSessionId);
+  if (!room || !member || room.status !== "active") return;
+  emitPeerRoomUpdated(room);
+  wakePeerRoomSubscriber(room, "needs_intervention", {
+    memberAlias: member.alias,
+    cliSessionId: session.cliSessionId,
+    intervention: {
+      id: intervention.id,
+      kind: intervention.kind,
+      title: intervention.title,
+      method: intervention.method
+    }
+  });
+}
+
+function onSessionSettledForPeerRoom(
+  session: SessionRecord,
+  reason: string,
+  exitCode?: number,
+  signal?: string
+): void {
+  cancelPendingAsksForSession(
+    session.cliSessionId,
+    `Peer session '${session.roomAlias ?? session.cliSessionId}' exited (${reason}).`
+  );
+  const roomId = sessionToRoomId.get(session.cliSessionId);
+  if (!roomId) return;
+  const room = peerRooms.get(roomId);
+  const member = room?.members.get(session.cliSessionId);
+  if (!room || !member) return;
+  emitPeerRoomUpdated(room);
+  if (room.status === "active" && session.status === "failed") {
+    pausePeerRoom(room, `Paused because member '${member.alias}' crashed/exited (${reason}).`);
+    wakePeerRoomSubscriber(room, "member_exited", {
+      memberAlias: member.alias,
+      cliSessionId: session.cliSessionId,
+      reason,
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(signal ? { signal } : {})
+    });
+  }
+}
+
+async function finalizeSessionKillSideEffects(
+  session: SessionRecord,
+  callContext: PluginServiceContext
+): Promise<void> {
+  cancelPendingAsksForSession(session.cliSessionId, `Peer '${session.roomAlias ?? session.cliSessionId}' was stopped.`);
+  if (session.peerMcpRuntime?.tokenId) {
+    await (callContext.peerBridge ?? lifecycleContext?.peerBridge)
+      ?.revokeToken(session.peerMcpRuntime.tokenId)
+      .catch(() => undefined);
+    session.peerMcpRuntime = undefined;
+  }
+  if (session.managedWorktreePath && session.keepWorktreeOnStop === false) {
+    const wtPath = session.managedWorktreePath;
+    const removed = await removeManagedGitWorktree(callContext.process, session.executionWorkspace, wtPath).catch(
+      () => ({ ok: false })
+    );
+    if (removed.ok) {
+      session.managedWorktreePath = undefined;
+    }
+  }
+}
+
+async function detachSessionFromPeerRooms(
+  cliSessionId: string,
+  callContext: PluginServiceContext,
+  reason: string
+): Promise<void> {
+  cancelPendingAsksForSession(cliSessionId, reason);
+  const roomId = sessionToRoomId.get(cliSessionId);
+  if (!roomId) return;
+  sessionToRoomId.delete(cliSessionId);
+  const room = peerRooms.get(roomId);
+  if (!room) return;
+  const member = room.members.get(cliSessionId);
+  if (member) {
+    room.members.delete(cliSessionId);
+    peerBridgeSubjects.delete(`${roomId}:${member.alias}`);
+    if (member.tokenId) {
+      await (callContext.peerBridge ?? lifecycleContext?.peerBridge)
+        ?.revokeToken(member.tokenId)
+        .catch(() => undefined);
+    }
+    room.updatedAt = new Date().toISOString();
+    schedulePersist({ rooms: true });
+    emitPeerRoomUpdated(room);
+  }
+}
+
+function maybeAutoPauseRoomOnHumanSteer(cliSessionId: string): void {
+  const roomId = sessionToRoomId.get(cliSessionId);
+  if (!roomId) return;
+  const room = peerRooms.get(roomId);
+  if (!room || room.status !== "active" || !room.guards.autoPauseOnHumanSteer) return;
+  const alias = room.members.get(cliSessionId)?.alias ?? cliSessionId;
+  pausePeerRoom(room, `因人工向 ${alias} 发送指令，已自动暂停房间转发（可随时点击恢复）。`);
+}
+
+async function provisionMemberPeerTransport(
+  roomId: string,
+  alias: string,
+  engine: CliEngine,
+  preferred: "auto" | "mcp" | "envelope",
+  callContext: PluginServiceContext
+): Promise<{
+  transport: PeerMemberTransportMode;
+  transportReason: string;
+  mcpRuntime?: SessionRecord["peerMcpRuntime"];
+  tokenId?: string;
+}> {
+  if (preferred === "envelope") {
+    return { transport: "envelope", transportReason: "Explicitly configured to use universal envelope transport." };
+  }
+  const support = describeNativePeerMcpSupport(engine, "interactive");
+  if (!support.supported) {
+    return { transport: "envelope", transportReason: support.reason };
+  }
+  if (support.mechanism === "claude_sdk_in_process") {
+    return {
+      transport: "mcp",
+      transportReason: support.reason,
+      mcpRuntime: { inProcessClaude: true }
+    };
+  }
+  const bridge = callContext.peerBridge ?? lifecycleContext?.peerBridge;
+  if (!bridge) {
+    return {
+      transport: "envelope",
+      transportReason: "Host peer.bridge capability is unavailable; honestly degraded to universal envelope transport."
+    };
+  }
+  try {
+    const info = await bridge.open();
+    const subject = `${roomId}:${alias}`;
+    const issued = await bridge.issueToken(subject);
+    const shimPath = path.join(info.packageRoot, "dist", "peer-mcp-shim.mjs");
+    return {
+      transport: "mcp",
+      transportReason: support.reason,
+      tokenId: issued.tokenId,
+      mcpRuntime: {
+        tokenId: issued.tokenId,
+        token: issued.token,
+        bridgeUrl: info.url,
+        shimPath,
+        nodeExecPath: info.nodeExecPath
+      }
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      transport: "envelope",
+      transportReason: `Loopback peer.bridge unavailable (${msg}); honestly degraded to universal envelope transport.`
+    };
+  }
+}
+
+async function handlePeerRoomTool(
+  input: Record<string, unknown>,
+  caller: CallerMetadata,
+  callContext: PluginServiceContext
+): Promise<Record<string, unknown>> {
+  const action = asNonEmptyString(input.action);
+  if (!action) {
+    throw new ExternalCliPreDispatchError(
+      `room action is required (one of: create, status, send, join, leave, pause, resume, close). Example: ${ROOM_CREATE_EXAMPLE}`
+    );
+  }
+
+  if (action === "status") {
+    const roomId = asNonEmptyString(input.roomId);
+    const limit = asBoundedInt(input.limit, 50, 1, 200);
+    if (!roomId) {
+      return { rooms: listPeerRoomSummaries() };
+    }
+    const room = peerRooms.get(roomId);
+    if (!room) throw new ExternalCliPreDispatchError(`Peer Room not found: ${roomId}`);
+    return {
+      room: toPeerRoomSummary(room),
+      ledger: room.ledger.slice(-limit)
+    };
+  }
+
+  if (action === "create") {
+    const rawMembers = Array.isArray(input.members) ? input.members : [];
+    if (rawMembers.length === 0) {
+      throw new ExternalCliPreDispatchError(
+        `room(action='create') requires at least 1 member in 'members'. Example: ${ROOM_CREATE_EXAMPLE}`
+      );
+    }
+    if (rawMembers.length > 8) {
+      throw new ExternalCliPreDispatchError("A Peer Room supports at most 8 members.");
+    }
+    const mode: PeerRoomMode = isPeerRoomMode(input.mode) ? input.mode : "hybrid";
+    const preset = isPeerRoomPreset(input.preset) ? input.preset : undefined;
+    const guards = normalizePeerRoomGuards(input.guards);
+    const roomId = `room_${randomUUID().slice(0, 10)}`;
+    const title = asNonEmptyString(input.title) ?? (preset ? `Peer Room · ${preset}` : `Peer Room ${roomId.slice(-6)}`);
+
+    // Expand shorthand/object members, validate aliases & pre-check write guardrail BEFORE spawning anything!
+    let expandedMembers;
+    try {
+      expandedMembers = expandRoomMembersInput(rawMembers, {
+        ...(preset ? { preset } : {}),
+        resolveSessionEngine: (sid) => sessions.get(sid)?.engine
+      });
+    } catch (err) {
+      throw new ExternalCliPreDispatchError(err instanceof Error ? err.message : String(err));
+    }
+    const seenAliases = new Set<string>(expandedMembers.map((m) => m.alias.toLowerCase()));
+    type NormalizedMemberSpec = {
+      alias: string;
+      role?: string;
+      canWrite: boolean;
+      preferredTransport: "auto" | "mcp" | "envelope";
+      existingSessionId?: string;
+      raw: Record<string, unknown>;
+      plannedResolvedCwd: string;
+    };
+    const specs: NormalizedMemberSpec[] = [];
+    for (const member of expandedMembers) {
+      let plannedResolvedCwd: string;
+      if (member.existingSessionId) {
+        const existing = sessions.get(member.existingSessionId);
+        if (!existing) {
+          throw new ExternalCliPreDispatchError(`Existing live CLI session not found: ${member.existingSessionId}`);
+        }
+        if (sessionToRoomId.has(member.existingSessionId)) {
+          throw new ExternalCliPreDispatchError(
+            `Session ${member.existingSessionId} already belongs to room ${sessionToRoomId.get(member.existingSessionId)}.`
+          );
+        }
+        plannedResolvedCwd = path.resolve(existing.executionWorkspace, existing.cwdRelative);
+      } else if (member.isolation === "worktree") {
+        plannedResolvedCwd = path.join(caller.workspace, `.pending-worktree-${roomId}-${member.alias}`);
+      } else {
+        const relCwd = normalizeRelativeCwd(member.raw.cwd, runtimeSettings.allowedWorkspaceRoots);
+        plannedResolvedCwd = path.resolve(caller.workspace, relCwd);
+      }
+      specs.push({
+        alias: member.alias,
+        ...(member.role ? { role: member.role } : {}),
+        canWrite: member.canWrite,
+        preferredTransport: member.preferredTransport,
+        ...(member.existingSessionId ? { existingSessionId: member.existingSessionId } : {}),
+        raw: member.raw,
+        plannedResolvedCwd
+      });
+    }
+
+    validateRoomWriteGuard(
+      specs.map((s) => ({ alias: s.alias, canWrite: s.canWrite, resolvedCwd: s.plannedResolvedCwd })),
+      guards.allowConcurrentSharedWrites
+    );
+
+    // Resolve declarative workflow rules (explicit rules override/extend preset).
+    const presetRules = preset ? buildPresetWorkflowRules(preset, specs.map((s) => ({ alias: s.alias, ...(s.role ? { role: s.role } : {}) }))) : [];
+    const customRules: PeerWorkflowRule[] = Array.isArray(input.rules)
+      ? input.rules.map((rr) => {
+          const ro = asObject(rr);
+          const from = asNonEmptyString(ro.from);
+          const to = asNonEmptyString(ro.to);
+          if (!from || !to) throw new ExternalCliPreDispatchError("Each workflow rule requires 'from' and 'to' aliases.");
+          if (!seenAliases.has(from.toLowerCase())) {
+            throw new ExternalCliPreDispatchError(`Workflow rule 'from' alias '${from}' is not a member of this room.`);
+          }
+          if (to !== "*" && !seenAliases.has(to.toLowerCase())) {
+            throw new ExternalCliPreDispatchError(`Workflow rule 'to' alias '${to}' is not a member of this room.`);
+          }
+          return {
+            from,
+            to,
+            on: isPeerWorkflowTrigger(ro.on) ? ro.on : "turn_completed",
+            ...(asNonEmptyString(ro.template) ? { template: asNonEmptyString(ro.template) } : {})
+          };
+        })
+      : [];
+    const rules = customRules.length > 0 ? customRules : presetRules;
+
+    const now = new Date().toISOString();
+    const room: PeerRoomRecord = {
+      roomId,
+      title,
+      mode,
+      ...(preset ? { preset } : {}),
+      status: "active",
+      hops: 0,
+      noDiffRounds: 0,
+      createdAt: now,
+      updatedAt: now,
+      guards,
+      rules,
+      members: new Map(),
+      ledger: [],
+      recentDedupe: new Map()
+    };
+
+    if (input.autoSubscribe !== false && caller.runId) {
+      room.subscription = {
+        subscriptionId: `sub_room_${randomUUID().slice(0, 10)}`,
+        runId: caller.runId,
+        ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+        ...(caller.toolCallId ? { toolCallId: caller.toolCallId } : {})
+      };
+    }
+
+    peerRooms.set(roomId, room);
+    const provisionalRoster = specs.map((s) => ({
+      alias: s.alias,
+      engine: (s.existingSessionId ? sessions.get(s.existingSessionId)!.engine : (s.raw.engine as CliEngine)),
+      ...(s.role ? { role: s.role } : {}),
+      canWrite: s.canWrite
+    }));
+
+    const spawnedIdsForRollback: string[] = [];
+    try {
+      for (const spec of specs) {
+        if (spec.existingSessionId) {
+          const existing = sessions.get(spec.existingSessionId)!;
+          const alreadyHasMcp = Boolean(existing.peerMcpRuntime);
+          const transport: PeerMemberTransportMode = alreadyHasMcp ? "mcp" : "envelope";
+          const transportReason = alreadyHasMcp
+            ? "Reused active peer MCP transport."
+            : "Joined existing live session without restarting; using universal envelope transport.";
+          existing.roomId = roomId;
+          existing.roomAlias = spec.alias;
+          existing.roomRole = spec.role;
+          existing.peerTransport = transport;
+          room.members.set(existing.cliSessionId, {
+            cliSessionId: existing.cliSessionId,
+            alias: spec.alias,
+            engine: existing.engine,
+            ...(spec.role ? { role: spec.role } : {}),
+            canWrite: spec.canWrite,
+            transport,
+            transportReason,
+            isolation: existing.isolation ?? (existing.isWorktree ? "worktree" : "shared"),
+            ...(existing.managedWorktreePath ? { worktreePath: existing.managedWorktreePath } : {}),
+            done: false,
+            briefInjected: false,
+            joinedAt: now
+          });
+          sessionToRoomId.set(existing.cliSessionId, roomId);
+          pushDelta(existing, { kind: "session.status", summary: toRailSummary(existing) }, true);
+          schedulePersist({ sessionId: existing.cliSessionId });
+        } else {
+          const engine = spec.raw.engine as CliEngine;
+          const provisioned = await provisionMemberPeerTransport(
+            roomId,
+            spec.alias,
+            engine,
+            spec.preferredTransport,
+            callContext
+          );
+          const inlinePrompt = asNonEmptyString(spec.raw.prompt);
+          const brief = inlinePrompt
+            ? buildPeerMemberSystemBrief({
+                roomId,
+                title,
+                mode,
+                maxHops: guards.maxHops,
+                self: {
+                  alias: spec.alias,
+                  ...(spec.role ? { role: spec.role } : {}),
+                  canWrite: spec.canWrite,
+                  transport: provisioned.transport
+                },
+                members: provisionalRoster,
+                rules
+              })
+            : undefined;
+          const started = await handleStart(
+            {
+              engine,
+              ...(inlinePrompt ? { prompt: inlinePrompt } : {}),
+              mode: "interactive",
+              ...(spec.raw.model ? { model: spec.raw.model } : {}),
+              ...(spec.raw.reasoningEffort ? { reasoningEffort: spec.raw.reasoningEffort } : {}),
+              ...(spec.raw.permissionMode ? { permissionMode: spec.raw.permissionMode } : {}),
+              ...(spec.raw.interactionMode ? { interactionMode: spec.raw.interactionMode } : {}),
+              ...(spec.raw.serviceTier ? { serviceTier: spec.raw.serviceTier } : {}),
+              ...(spec.raw.cwd ? { cwd: spec.raw.cwd } : {}),
+              ...(spec.raw.isolation ? { isolation: spec.raw.isolation } : {}),
+              ...(spec.raw.worktreeBaseRef ? { worktreeBaseRef: spec.raw.worktreeBaseRef } : {}),
+              ...(typeof spec.raw.keepWorktreeOnStop === "boolean"
+                ? { keepWorktreeOnStop: spec.raw.keepWorktreeOnStop }
+                : {}),
+              label: asNonEmptyString(spec.raw.label) ?? `${spec.alias}${spec.role ? ` (${spec.role})` : ""}`,
+              ...(spec.raw.command ? { command: spec.raw.command } : {}),
+              ...(spec.raw.args ? { args: spec.raw.args } : {}),
+              ...(spec.raw.extraArgs ? { extraArgs: spec.raw.extraArgs } : {}),
+              autoSubscribe: false
+            },
+            caller,
+            callContext,
+            {
+              allowEmptyPrompt: true,
+              autoFocus: false,
+              peerAttachment: {
+                roomId,
+                alias: spec.alias,
+                ...(spec.role ? { role: spec.role } : {}),
+                transport: provisioned.transport,
+                ...(provisioned.mcpRuntime ? { mcpRuntime: provisioned.mcpRuntime } : {}),
+                ...(brief ? { initialBriefPrefix: brief } : {})
+              }
+            }
+          );
+          const newSessionId = String(started.cliSessionId);
+          spawnedIdsForRollback.push(newSessionId);
+          const liveSess = sessions.get(newSessionId)!;
+          room.members.set(newSessionId, {
+            cliSessionId: newSessionId,
+            alias: spec.alias,
+            engine,
+            ...(spec.role ? { role: spec.role } : {}),
+            canWrite: spec.canWrite,
+            transport: provisioned.transport,
+            transportReason: provisioned.transportReason,
+            isolation: liveSess.isolation ?? (liveSess.isWorktree ? "worktree" : "shared"),
+            ...(liveSess.managedWorktreePath ? { worktreePath: liveSess.managedWorktreePath } : {}),
+            done: false,
+            briefInjected: Boolean(inlinePrompt),
+            joinedAt: now,
+            ...(provisioned.tokenId ? { tokenId: provisioned.tokenId } : {})
+          });
+          sessionToRoomId.set(newSessionId, roomId);
+          if (provisioned.tokenId) {
+            peerBridgeSubjects.set(`${roomId}:${spec.alias}`, {
+              roomId,
+              cliSessionId: newSessionId,
+              alias: spec.alias
+            });
+          }
+        }
+      }
+    } catch (err) {
+      // Roll back partially created room cleanly.
+      for (const m of room.members.values()) {
+        sessionToRoomId.delete(m.cliSessionId);
+        peerBridgeSubjects.delete(`${roomId}:${m.alias}`);
+        if (m.tokenId) {
+          await (callContext.peerBridge ?? lifecycleContext?.peerBridge)
+            ?.revokeToken(m.tokenId)
+            .catch(() => undefined);
+        }
+        const s = sessions.get(m.cliSessionId);
+        if (s && !spawnedIdsForRollback.includes(m.cliSessionId)) {
+          s.roomId = undefined;
+          s.roomAlias = undefined;
+          s.roomRole = undefined;
+          s.peerTransport = undefined;
+        }
+      }
+      for (const sid of spawnedIdsForRollback) {
+        await handleStop({ cliSessionId: sid, mode: "kill" }, callContext).catch(() => undefined);
+      }
+      peerRooms.delete(roomId);
+      throw err;
+    }
+
+    armPeerRoomWallTimer(room);
+
+    // Optional kickoff message (explicit `kickoff` takes precedence over shorthand `task`)
+    const kickoffObj = asObject(input.kickoff);
+    const explicitKickoffTo = asNonEmptyString(kickoffObj.toAlias);
+    const explicitKickoffMsg = asNonEmptyString(kickoffObj.message);
+    const shorthandTask = asNonEmptyString(input.task);
+    const kickoffTo =
+      explicitKickoffTo && explicitKickoffMsg
+        ? explicitKickoffTo
+        : shorthandTask
+          ? resolveRoomTaskKickoffAlias(
+              preset,
+              specs.map((s) => ({ alias: s.alias, ...(s.role ? { role: s.role } : {}) }))
+            )
+          : undefined;
+    const kickoffMsg = explicitKickoffTo && explicitKickoffMsg ? explicitKickoffMsg : shorthandTask;
+    let kickoffResult: Record<string, unknown> | undefined;
+    if (kickoffTo && kickoffMsg) {
+      kickoffResult = await deliverPeerMessage(
+        room,
+        {
+          fromAlias: "operator",
+          toAlias: kickoffTo,
+          kind: "request",
+          transport: "human",
+          body: kickoffMsg,
+          countHop: false
+        },
+        callContext
+      );
+    }
+
+    schedulePersist({ rooms: true });
+    emitPeerRoomUpdated(room);
+
+    const summary = toPeerRoomSummary(room);
+    return {
+      ok: true,
+      room: summary,
+      ...(summary.subscriptionId
+        ? {
+            subscriptionId: summary.subscriptionId,
+            waitRef: summary.waitRef,
+            taskRef: summary.waitRef,
+            wakeMode: "event_push",
+            wakeNote:
+              "Room auto-subscribed (event_push): intermediate CLI-to-CLI hops execute inside cli-runner with zero CoTree model turns. Park with Task({ action: 'wait', targets: [waitRef] }); CoTree wakes only on convergence, guardrail trip, pending intervention, or member failure."
+          }
+        : {}),
+      ...(kickoffResult ? { kickoff: kickoffResult } : {})
+    };
+  }
+
+  const roomId = asNonEmptyString(input.roomId);
+  if (!roomId) {
+    const knownRoomIds = [...peerRooms.keys()].slice(0, 6);
+    const hint = knownRoomIds.length > 0 ? ` Existing rooms: ${knownRoomIds.join(", ")}.` : " Call {\"action\":\"status\"} to list rooms.";
+    throw new ExternalCliPreDispatchError(`roomId is required for action='${action}'.${hint}`);
+  }
+  const room = peerRooms.get(roomId);
+  if (!room) {
+    const knownRoomIds = [...peerRooms.keys()].slice(0, 6);
+    const hint = knownRoomIds.length > 0 ? ` Existing rooms: ${knownRoomIds.join(", ")}.` : "";
+    throw new ExternalCliPreDispatchError(`Peer Room not found: ${roomId}.${hint}`);
+  }
+
+  if (action === "send") {
+    const toAlias = asNonEmptyString(input.toAlias);
+    const message = asNonEmptyString(input.message);
+    if (!toAlias || !message) {
+      const aliases = [...room.members.values()].map((m) => m.alias).join(", ");
+      throw new ExternalCliPreDispatchError(
+        `room(action='send') requires 'toAlias' and 'message'.${aliases ? ` Active aliases: ${aliases}.` : ""} Example: ${ROOM_SEND_EXAMPLE.replace("room_xxx", roomId)}`
+      );
+    }
+    const fromAlias = asNonEmptyString(input.fromAlias) ?? "operator";
+    const fromMember = findRoomMemberByAlias(room, fromAlias);
+    const kind: PeerMessageKind = isPeerMessageKind(input.kind) ? input.kind : "request";
+    const verdict = isPeerReviewVerdict(input.verdict) ? input.verdict : undefined;
+    const delivered = await deliverPeerMessage(
+      room,
+      {
+        fromAlias,
+        ...(fromMember ? { fromSessionId: fromMember.cliSessionId } : {}),
+        toAlias,
+        kind,
+        ...(verdict ? { verdict } : {}),
+        transport: fromMember ? "envelope" : "human",
+        body: message
+      },
+      callContext
+    );
+    return { ...delivered, room: toPeerRoomSummary(room) };
+  }
+
+  if (action === "join") {
+    const rawMembers = Array.isArray(input.members) ? input.members : [];
+    if (rawMembers.length === 0) {
+      throw new ExternalCliPreDispatchError(
+        `room(action='join') requires 'members'. Example: {"action":"join","roomId":"${roomId}","members":["claude"]}`
+      );
+    }
+    if (room.members.size + rawMembers.length > 8) {
+      throw new ExternalCliPreDispatchError("A Peer Room supports at most 8 members.");
+    }
+    let expandedJoin;
+    try {
+      expandedJoin = expandRoomMembersInput(rawMembers, {
+        forJoin: true,
+        existingAliases: [...room.members.values()].map((m) => m.alias),
+        resolveSessionEngine: (sid) => sessions.get(sid)?.engine
+      });
+    } catch (err) {
+      throw new ExternalCliPreDispatchError(err instanceof Error ? err.message : String(err));
+    }
+    const now = new Date().toISOString();
+    for (const memberSpec of expandedJoin) {
+      const mr = memberSpec.raw;
+      const alias = memberSpec.alias;
+      const existingId = memberSpec.existingSessionId;
+      const role = memberSpec.role;
+      const isolation = memberSpec.isolation;
+      const canWrite = memberSpec.canWrite;
+      const currentWriters = [...room.members.values()].map((m) => {
+        const s = sessions.get(m.cliSessionId);
+        return {
+          alias: m.alias,
+          canWrite: m.canWrite,
+          resolvedCwd: s ? path.resolve(s.executionWorkspace, s.cwdRelative) : m.worktreePath ?? caller.workspace
+        };
+      });
+      if (existingId) {
+        const existing = sessions.get(existingId);
+        if (!existing) throw new ExternalCliPreDispatchError(`Live CLI session not found: ${existingId}`);
+        if (sessionToRoomId.has(existingId)) {
+          throw new ExternalCliPreDispatchError(`Session ${existingId} already belongs to another room.`);
+        }
+        validateRoomWriteGuard(
+          [...currentWriters, { alias, canWrite, resolvedCwd: path.resolve(existing.executionWorkspace, existing.cwdRelative) }],
+          room.guards.allowConcurrentSharedWrites
+        );
+        existing.roomId = roomId;
+        existing.roomAlias = alias;
+        existing.roomRole = role;
+        existing.peerTransport = "envelope";
+        room.members.set(existingId, {
+          cliSessionId: existingId,
+          alias,
+          engine: existing.engine,
+          ...(role ? { role } : {}),
+          canWrite,
+          transport: "envelope",
+          transportReason: "Joined existing live session without restarting; using universal envelope transport.",
+          isolation: existing.isolation ?? (existing.isWorktree ? "worktree" : "shared"),
+          ...(existing.managedWorktreePath ? { worktreePath: existing.managedWorktreePath } : {}),
+          done: false,
+          briefInjected: false,
+          joinedAt: now
+        });
+        sessionToRoomId.set(existingId, roomId);
+        pushDelta(existing, { kind: "session.status", summary: toRailSummary(existing) }, true);
+        schedulePersist({ sessionId: existingId });
+      } else {
+        const joinEngine = memberSpec.engine!;
+        const plannedCwd =
+          isolation === "worktree"
+            ? path.join(caller.workspace, `.pending-worktree-${roomId}-${alias}`)
+            : path.resolve(caller.workspace, normalizeRelativeCwd(mr.cwd, runtimeSettings.allowedWorkspaceRoots));
+        validateRoomWriteGuard(
+          [...currentWriters, { alias, canWrite, resolvedCwd: plannedCwd }],
+          room.guards.allowConcurrentSharedWrites
+        );
+        const provisioned = await provisionMemberPeerTransport(
+          roomId,
+          alias,
+          joinEngine,
+          memberSpec.preferredTransport,
+          callContext
+        );
+        const started = await handleStart(
+          {
+            engine: joinEngine,
+            ...(asNonEmptyString(mr.prompt) ? { prompt: asNonEmptyString(mr.prompt) } : {}),
+            mode: "interactive",
+            ...(mr.model ? { model: mr.model } : {}),
+            ...(mr.reasoningEffort ? { reasoningEffort: mr.reasoningEffort } : {}),
+            ...(mr.permissionMode ? { permissionMode: mr.permissionMode } : {}),
+            ...(mr.interactionMode ? { interactionMode: mr.interactionMode } : {}),
+            ...(mr.serviceTier ? { serviceTier: mr.serviceTier } : {}),
+            ...(mr.cwd ? { cwd: mr.cwd } : {}),
+            ...(mr.isolation ? { isolation: mr.isolation } : {}),
+            ...(mr.worktreeBaseRef ? { worktreeBaseRef: mr.worktreeBaseRef } : {}),
+            ...(typeof mr.keepWorktreeOnStop === "boolean" ? { keepWorktreeOnStop: mr.keepWorktreeOnStop } : {}),
+            ...(mr.command ? { command: mr.command } : {}),
+            ...(mr.args ? { args: mr.args } : {}),
+            ...(mr.extraArgs ? { extraArgs: mr.extraArgs } : {}),
+            label: asNonEmptyString(mr.label) ?? `${alias}${role ? ` (${role})` : ""}`,
+            autoSubscribe: false
+          },
+          caller,
+          callContext,
+          {
+            allowEmptyPrompt: true,
+            autoFocus: false,
+            peerAttachment: {
+              roomId,
+              alias,
+              ...(role ? { role } : {}),
+              transport: provisioned.transport,
+              ...(provisioned.mcpRuntime ? { mcpRuntime: provisioned.mcpRuntime } : {})
+            }
+          }
+        );
+        const newId = String(started.cliSessionId);
+        const liveSess = sessions.get(newId)!;
+        room.members.set(newId, {
+          cliSessionId: newId,
+          alias,
+          engine: joinEngine,
+          ...(role ? { role } : {}),
+          canWrite,
+          transport: provisioned.transport,
+          transportReason: provisioned.transportReason,
+          isolation: liveSess.isolation ?? (liveSess.isWorktree ? "worktree" : "shared"),
+          ...(liveSess.managedWorktreePath ? { worktreePath: liveSess.managedWorktreePath } : {}),
+          done: false,
+          briefInjected: false,
+          joinedAt: now,
+          ...(provisioned.tokenId ? { tokenId: provisioned.tokenId } : {})
+        });
+        sessionToRoomId.set(newId, roomId);
+        if (provisioned.tokenId) {
+          peerBridgeSubjects.set(`${roomId}:${alias}`, { roomId, cliSessionId: newId, alias });
+        }
+      }
+    }
+    room.updatedAt = now;
+    schedulePersist({ rooms: true });
+    emitPeerRoomUpdated(room);
+    return { ok: true, room: toPeerRoomSummary(room) };
+  }
+
+  if (action === "leave") {
+    const alias = asNonEmptyString(input.alias);
+    if (!alias) {
+      const aliases = [...room.members.values()].map((m) => m.alias).join(", ");
+      throw new ExternalCliPreDispatchError(
+        `room(action='leave') requires 'alias'.${aliases ? ` Active aliases: ${aliases}.` : ""} Example: ${ROOM_LEAVE_EXAMPLE.replace("room_xxx", roomId)}`
+      );
+    }
+    const member = findRoomMemberByAlias(room, alias);
+    if (!member) {
+      const aliases = [...room.members.values()].map((m) => m.alias).join(", ");
+      throw new ExternalCliPreDispatchError(
+        `Member alias '${alias}' not found in room ${roomId}.${aliases ? ` Active aliases: ${aliases}.` : ""}`
+      );
+    }
+    const sess = sessions.get(member.cliSessionId);
+    if (sess) {
+      sess.roomId = undefined;
+      sess.roomAlias = undefined;
+      sess.roomRole = undefined;
+      sess.peerTransport = undefined;
+      pushDelta(sess, { kind: "session.status", summary: toRailSummary(sess) }, true);
+      schedulePersist({ sessionId: sess.cliSessionId });
+    }
+    await detachSessionFromPeerRooms(member.cliSessionId, callContext, `Member '${alias}' left room ${roomId}.`);
+    return { ok: true, removedAlias: alias, room: toPeerRoomSummary(room) };
+  }
+
+  if (action === "pause") {
+    pausePeerRoom(room, asNonEmptyString(input.message) ?? "Paused by operator.");
+    return { ok: true, room: toPeerRoomSummary(room) };
+  }
+
+  if (action === "resume") {
+    if (room.status === "closed") {
+      throw new ExternalCliPreDispatchError(`Room ${roomId} is already closed.`);
+    }
+    if (room.status === "tripped" && room.hops >= room.guards.maxHops) {
+      const bonus = asObject(input.guards).maxHops;
+      if (typeof bonus === "number" && Number.isFinite(bonus) && bonus > room.hops) {
+        room.guards.maxHops = Math.min(32, Math.floor(bonus));
+      } else {
+        throw new ExternalCliPreDispatchError(
+          `Room ${roomId} tripped maxHops (${room.hops}/${room.guards.maxHops}). Pass guards.maxHops > ${room.hops} (up to 32) to resume.`
+        );
+      }
+    }
+    room.status = "active";
+    room.statusReason = undefined;
+    room.noDiffRounds = 0;
+    room.updatedAt = new Date().toISOString();
+    if (input.autoSubscribe !== false && caller.runId && !room.subscription) {
+      room.subscription = {
+        subscriptionId: `sub_room_${randomUUID().slice(0, 10)}`,
+        runId: caller.runId,
+        ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+        ...(caller.toolCallId ? { toolCallId: caller.toolCallId } : {})
+      };
+    }
+    armPeerRoomWallTimer(room);
+    schedulePersist({ rooms: true });
+    emitPeerRoomUpdated(room);
+    const summary = toPeerRoomSummary(room);
+    return {
+      ok: true,
+      room: summary,
+      ...(summary.subscriptionId ? { subscriptionId: summary.subscriptionId, waitRef: summary.waitRef, taskRef: summary.waitRef } : {})
+    };
+  }
+
+  if (action === "close") {
+    const stopMembers = input.stopMembers === true;
+    const removeWorktrees = input.removeWorktrees === true;
+    const purgedSubscriptionIds = room.subscription ? [room.subscription.subscriptionId] : [];
+    room.status = "closed";
+    room.statusReason = "Closed by operator.";
+    room.updatedAt = new Date().toISOString();
+    clearPeerRoomTimer(room);
+    cancelPendingAsksForRoom(roomId, "Room closed.");
+    room.subscription = undefined;
+
+    for (const member of [...room.members.values()]) {
+      sessionToRoomId.delete(member.cliSessionId);
+      peerBridgeSubjects.delete(`${roomId}:${member.alias}`);
+      if (member.tokenId) {
+        await (callContext.peerBridge ?? lifecycleContext?.peerBridge)
+          ?.revokeToken(member.tokenId)
+          .catch(() => undefined);
+      }
+      const sess = sessions.get(member.cliSessionId);
+      if (sess) {
+        if (stopMembers && !sess.executionSettled && !isTerminalCliStatus(sess.status)) {
+          if (removeWorktrees) sess.keepWorktreeOnStop = false;
+          await handleStop({ cliSessionId: sess.cliSessionId, mode: "kill" }, callContext).catch(() => undefined);
+        } else if (removeWorktrees && sess.managedWorktreePath && sess.executionSettled) {
+          await removeManagedGitWorktree(callContext.process, sess.executionWorkspace, sess.managedWorktreePath).catch(
+            () => undefined
+          );
+          sess.managedWorktreePath = undefined;
+        }
+        sess.roomId = undefined;
+        sess.roomAlias = undefined;
+        sess.roomRole = undefined;
+        sess.peerTransport = undefined;
+        pushDelta(sess, { kind: "session.status", summary: toRailSummary(sess) }, true);
+        schedulePersist({ sessionId: sess.cliSessionId });
+      }
+    }
+    schedulePersist({ rooms: true });
+    emitPeerRoomUpdated(room);
+    return {
+      ok: true,
+      closed: true,
+      ...(purgedSubscriptionIds.length > 0 ? { purgedSubscriptionIds } : {}),
+      room: toPeerRoomSummary(room)
+    };
+  }
+
+  throw new ExternalCliPreDispatchError(`Unsupported room action: ${action}`);
 }
 
 // ============================================================================
@@ -8985,6 +11303,12 @@ export default defineService({
         if (prefsCp) {
           checkpointRevisions.set(CHECKPOINT_PREFS_KEY, prefsCp.revision);
           enginePreferences = loadPreferencesFromRecord(asObject(asObject(prefsCp.value).enginePreferences));
+        }
+
+        const roomsCp = await cp.get(CHECKPOINT_ROOMS_KEY);
+        if (roomsCp) {
+          checkpointRevisions.set(CHECKPOINT_ROOMS_KEY, roomsCp.revision);
+          hydratePeerRoomsFromCheckpoint(roomsCp.value);
         }
 
         const providerCacheCp = await cp.get(CHECKPOINT_PROVIDER_CACHE_KEY);
@@ -9081,6 +11405,9 @@ export default defineService({
           case "importNative":
             output = await handleImportNativeSession(toolInput, context, caller);
             break;
+          case "room":
+            output = await handlePeerRoomTool(toolInput, caller, context);
+            break;
           default:
             return makeToolError("EXTERNAL_CLI_TOOL_UNSUPPORTED", `Unsupported tool name: ${toolName ?? "<missing>"}`, false, {
               execution: "not_started",
@@ -9100,6 +11427,24 @@ export default defineService({
     }
 
     // Direct Custom View RPC methods (Sidecar + Primary Transcript Surface)
+    if (method === "peer.bridge.rpc") {
+      const subject = asNonEmptyString(payload.subject) ?? "";
+      const rpcMethod = asNonEmptyString(payload.method) ?? "";
+      const rpcParams = asObject(payload.params);
+      const binding = peerBridgeSubjects.get(subject);
+      if (!binding) {
+        return toStrictJsonValue({ ok: false, error: `Unknown or revoked peer bridge subject: ${subject}` });
+      }
+      const result = await dispatchPeerMcpTool(
+        binding.cliSessionId,
+        rpcMethod,
+        rpcParams,
+        context.signal,
+        lifecycleContext ?? context
+      );
+      return toStrictJsonValue(result);
+    }
+
     switch (method) {
       case "view.inspect":
         return toStrictJsonValue(
@@ -9240,6 +11585,7 @@ export default defineService({
               defaultPermissionMode: runtimeSettings.defaultPermissionMode,
               pluginSlashCommands: PLUGIN_SLASH_COMMANDS,
               sessions: all,
+              rooms: listPeerRoomSummaries(),
               incremental: true,
               latestSeq: liveSession.nextSeq - 1,
               latestDeltaSeq: liveSession.deltaSeq,
@@ -9261,6 +11607,7 @@ export default defineService({
               defaultPermissionMode: runtimeSettings.defaultPermissionMode,
               pluginSlashCommands: PLUGIN_SLASH_COMMANDS,
               sessions: all,
+              rooms: listPeerRoomSummaries(),
               incremental: true,
               latestSeq: liveSession.nextSeq - 1,
               latestDeltaSeq: liveSession.deltaSeq,
@@ -9284,6 +11631,7 @@ export default defineService({
           defaultPermissionMode: runtimeSettings.defaultPermissionMode,
           pluginSlashCommands: PLUGIN_SLASH_COMMANDS,
           sessions: all,
+          rooms: listPeerRoomSummaries(),
           transcript
         });
       }
@@ -9398,8 +11746,25 @@ export default defineService({
         }
         return toStrictJsonValue(started);
       }
-      case "view.steer":
+      case "view.steer": {
+        const steerTargetId = asNonEmptyString(payload.cliSessionId);
+        if (steerTargetId) maybeAutoPauseRoomOnHumanSteer(steerTargetId);
         return toStrictJsonValue(await handleSteer(payload, context));
+      }
+      case "view.room.list":
+        return toStrictJsonValue({ rooms: listPeerRoomSummaries() });
+      case "view.room.create":
+        return toStrictJsonValue(await handlePeerRoomTool({ ...payload, action: "create", autoSubscribe: false }, { workspace: context.workspace }, context));
+      case "view.room.status":
+        return toStrictJsonValue(await handlePeerRoomTool({ ...payload, action: "status" }, { workspace: context.workspace }, context));
+      case "view.room.send":
+        return toStrictJsonValue(await handlePeerRoomTool({ ...payload, action: "send" }, { workspace: context.workspace }, context));
+      case "view.room.pause":
+        return toStrictJsonValue(await handlePeerRoomTool({ ...payload, action: "pause" }, { workspace: context.workspace }, context));
+      case "view.room.resume":
+        return toStrictJsonValue(await handlePeerRoomTool({ ...payload, action: "resume", autoSubscribe: false }, { workspace: context.workspace }, context));
+      case "view.room.close":
+        return toStrictJsonValue(await handlePeerRoomTool({ ...payload, action: "close" }, { workspace: context.workspace }, context));
       case "view.respond":
         return toStrictJsonValue(await handleRespond(payload, context));
       case "view.stop":
@@ -9441,6 +11806,10 @@ export default defineService({
 
   async stop(context) {
     waitSubscriptions.clear();
+    for (const room of peerRooms.values()) {
+      clearPeerRoomTimer(room);
+      cancelPendingAsksForRoom(room.roomId, "Plugin service is stopping.");
+    }
     if (persistTimer) {
       clearTimeout(persistTimer);
       persistTimer = undefined;
@@ -9535,7 +11904,13 @@ export default defineService({
     enginePreferences = {};
     dirtyIndex = false;
     dirtyPrefs = false;
+    dirtyRooms = false;
     dirtyProviderCache = false;
+    peerRooms.clear();
+    sessionToRoomId.clear();
+    peerBridgeSubjects.clear();
+    pendingPeerAsks.clear();
+    peerAskWaitFor.clear();
     lifecycleContext = undefined;
   }
 });

@@ -133,6 +133,7 @@ export class UniversalAcpSession {
       reasoningEffort?: string;
       permissionMode: CliPermissionMode;
       extraArgs?: string[];
+      mcpServers?: Array<Record<string, unknown>>;
       promptIdleTimeoutMs?: number;
       readRetryBackoffMs?: readonly number[];
     }
@@ -207,7 +208,7 @@ export class UniversalAcpSession {
           await this.sendRpc(
             callContext.process,
             resumeMethod,
-            { sessionId: options.resumeSessionId, cwd: this.config.resolvedCwd, mcpServers: [] },
+            { sessionId: options.resumeSessionId, cwd: this.config.resolvedCwd, mcpServers: this.config.mcpServers ?? [] },
             { timeoutMs: 60_000, signal: callContext.signal }
           )
         );
@@ -218,7 +219,7 @@ export class UniversalAcpSession {
             await this.sendRpc(
               callContext.process,
               "session/load",
-              { sessionId: options.resumeSessionId, cwd: this.config.resolvedCwd, mcpServers: [] },
+              { sessionId: options.resumeSessionId, cwd: this.config.resolvedCwd, mcpServers: this.config.mcpServers ?? [] },
               { timeoutMs: 60_000, signal: callContext.signal }
             )
           );
@@ -233,7 +234,7 @@ export class UniversalAcpSession {
         await this.sendRpc(
           callContext.process,
           "session/new",
-          { cwd: this.config.resolvedCwd, mcpServers: [] },
+          { cwd: this.config.resolvedCwd, mcpServers: this.config.mcpServers ?? [] },
           { timeoutMs: 60_000, signal: callContext.signal }
         )
       );

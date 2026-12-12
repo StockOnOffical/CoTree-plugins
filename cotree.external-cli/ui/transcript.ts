@@ -31,8 +31,11 @@ import {
   type CliSessionTranscript,
   type CliTimelineEvent,
   type CliTranscriptDelta,
-  type CliTranscriptTurn
+  type CliTranscriptTurn,
+  type PeerMessage,
+  type PeerRoomSummary
 } from "../src/shared.js";
+import { renderPeerRoomFeed, renderPeerRoomsStrip, roomStatusDisplay } from "./peer-rooms.js";
 import {
   createTurnDomHandle,
   engineDisplayName,
@@ -75,6 +78,7 @@ type TranscriptResponse = {
   enginePreferences?: Partial<Record<CliEngine, CliEnginePreference>>;
   defaultPermissionMode?: CliPermissionMode;
   sessions: CliSessionSummary[];
+  rooms?: PeerRoomSummary[];
   transcript?: CliSessionTranscript | null;
   incremental?: boolean;
   latestSeq?: number;
@@ -122,6 +126,8 @@ const view = {
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let sessions: CliSessionSummary[] = [];
+let peerRoomsList: PeerRoomSummary[] = [];
+let activeFeedRoomId: string | undefined;
 let enginesMap: EnginesInspectMap = {};
 let enginePreferences: Partial<Record<CliEngine, CliEnginePreference>> = {};
 let defaultPermissionMode: CliPermissionMode = "full_access";
@@ -172,7 +178,10 @@ function createMenuRowContent(icon: UiIconName, label: string, rightText?: strin
 }
 
 function hydrateStaticChromeIcons(): void {
+  setOnlyIcon(el("btn-new-room"), "arrowLeftRight", 15);
   setOnlyIcon(el("btn-import-native"), "import", 15);
+  setOnlyIcon(el("room-modal-close"), "x", 15);
+  setOnlyIcon(el("room-feed-close"), "x", 15);
   setOnlyIcon(el("refresh"), "refresh", 14);
   setIconAndText(el("toggle-new"), "plus", "新建", 14);
   el("rail-search-icon").replaceChildren(createUiIcon("search", 13));
@@ -390,6 +399,9 @@ function makeBlockCallbacks(cliSessionId: string, engine?: CliEngine): BlockActi
   return {
     ...(engine ? { engine } : {}),
     onOpenFile: (p, line) => openLocalFile(p, line),
+    onOpenPeerSession: (peerId) => {
+      void selectSession(peerId);
+    },
     onOpenReview: () => openReviewPanel(),
     onLoadBlockDetail: async (blockId) => {
       const res = (await view.services.call(SERVICE_ID, "view.blockDetail", {
@@ -1315,8 +1327,10 @@ async function loadInitial(options: { refreshModels?: boolean } = {}): Promise<v
       defaultPermissionMode = res.defaultPermissionMode;
     }
     sessions = res.sessions ?? [];
+    if (Array.isArray(res.rooms)) peerRoomsList = res.rooms;
     renderWorkspaceContextBar(res.controlWorkspace);
     renderEngines();
+    syncRailRooms();
     syncNewModelPicker({ preserveCurrentSelection: Boolean(newDrawerTouchedEngine) });
 
     if (!selectedId && res.focusedCliSessionId) {
@@ -1984,6 +1998,7 @@ el("new-submit").addEventListener("click", async () => {
       permissionMode: el<HTMLSelectElement>("new-permission").value,
       interactionMode: el<HTMLSelectElement>("new-interaction").value,
       cwd: el<HTMLInputElement>("new-cwd").value.trim() || ".",
+      isolation: el<HTMLSelectElement>("new-isolation").value || "shared",
       ...(el<HTMLInputElement>("new-label").value.trim() ? { label: el<HTMLInputElement>("new-label").value.trim() } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { reasoningEffort: effort } : {}),
@@ -2339,6 +2354,21 @@ void view.services.subscribe(SERVICE_ID, (event) => {
       }
       break;
     }
+    case "room.updated": {
+      if (Array.isArray(payload.rooms)) {
+        peerRoomsList = payload.rooms as PeerRoomSummary[];
+      } else if (payload.room && typeof payload.room === "object") {
+        const updated = payload.room as PeerRoomSummary;
+        const idx = peerRoomsList.findIndex((r) => r.roomId === updated.roomId);
+        if (idx >= 0) peerRoomsList[idx] = updated;
+        else peerRoomsList = [updated, ...peerRoomsList];
+      }
+      syncRailRooms();
+      if (activeFeedRoomId && !el("room-feed-modal").hidden) {
+        void openRoomFeedModal(activeFeedRoomId, false);
+      }
+      break;
+    }
     case "session.deleted": {
       const deletedId = typeof payload.cliSessionId === "string" ? payload.cliSessionId : undefined;
       const nextFocus = typeof payload.focusedCliSessionId === "string" ? payload.focusedCliSessionId : null;
@@ -2417,4 +2447,262 @@ window.addEventListener("beforeunload", () => {
   disposeTurnNodeMap(turnNodes);
   sessionCache.clear();
 });
+function syncRailRooms(): void {
+  const host = el("rail-rooms");
+  if (!host) return;
+  renderPeerRoomsStrip(
+    host,
+    peerRoomsList,
+    {
+      onSelectSession: (id) => void selectSession(id),
+      onPause: (roomId) => {
+        void view.services.call(SERVICE_ID, "view.room.pause", { roomId }).catch((err) => {
+          setNotice(err instanceof Error ? err.message : String(err), true);
+        });
+      },
+      onResume: (roomId) => {
+        void view.services.call(SERVICE_ID, "view.room.resume", { roomId }).catch((err) => {
+          setNotice(err instanceof Error ? err.message : String(err), true);
+        });
+      },
+      onOpenFeed: (roomId) => void openRoomFeedModal(roomId, true),
+      onClose: (roomId, stopMembers) => {
+        if (!window.confirm("确定停止该协作房间内的全部 CLI 成员并关闭房间？")) return;
+        void view.services.call(SERVICE_ID, "view.room.close", { roomId, stopMembers }).catch((err) => {
+          setNotice(err instanceof Error ? err.message : String(err), true);
+        });
+      }
+    },
+    { compact: true, ...(selectedId ? { activeSessionId: selectedId } : {}) }
+  );
+}
+
+async function openRoomFeedModal(roomId: string, reveal = true): Promise<void> {
+  try {
+    const res = (await view.services.call(SERVICE_ID, "view.room.status", { roomId, limit: 150 })) as unknown as {
+      room: PeerRoomSummary;
+      ledger: PeerMessage[];
+    };
+    activeFeedRoomId = roomId;
+    const room = res.room;
+    const st = roomStatusDisplay(room.status);
+    el("room-feed-title").textContent = `${room.title} · 跨会话消息流`;
+    el("room-feed-meta").textContent = `${st.label} · mode=${room.mode}${room.preset ? ` (${room.preset})` : ""} · Hop ${room.hops}/${room.maxHops}${room.statusReason ? ` · ${room.statusReason}` : ""}`;
+    renderPeerRoomFeed(el("room-feed-list"), room, res.ledger ?? [], (sid) => {
+      el("room-feed-modal").hidden = true;
+      void selectSession(sid);
+    });
+    const toSel = el<HTMLSelectElement>("room-feed-to");
+    const prev = toSel.value;
+    toSel.replaceChildren();
+    const allOpt = document.createElement("option");
+    allOpt.value = "*";
+    allOpt.textContent = "广播给全部成员 (*)";
+    toSel.append(allOpt);
+    for (const m of room.members) {
+      const opt = document.createElement("option");
+      opt.value = m.alias;
+      opt.textContent = `${m.alias} (${m.engine} · ${m.transport.toUpperCase()})`;
+      toSel.append(opt);
+    }
+    if (prev && Array.from(toSel.options).some((o) => o.value === prev)) toSel.value = prev;
+    else if (room.members[0]) toSel.value = room.members[0].alias;
+
+    const pauseBtn = el<HTMLButtonElement>("room-feed-toggle-pause");
+    pauseBtn.hidden = room.status === "closed" || room.status === "converged";
+    pauseBtn.textContent = room.status === "active" ? "暂停自动转发" : "恢复自动转发";
+    if (reveal) el("room-feed-modal").hidden = false;
+  } catch (err) {
+    setNotice(err instanceof Error ? err.message : String(err), true);
+  }
+}
+
+el("btn-new-room").addEventListener("click", () => {
+  el("room-modal-status").textContent = "";
+  el("room-modal").hidden = false;
+});
+el("room-modal-close").addEventListener("click", () => { el("room-modal").hidden = true; });
+el("room-modal-cancel").addEventListener("click", () => { el("room-modal").hidden = true; });
+el("room-modal").addEventListener("click", (ev) => {
+  if (ev.target === el("room-modal")) el("room-modal").hidden = true;
+});
+el("room-modal-submit").addEventListener("click", async () => {
+  const btn = el<HTMLButtonElement>("room-modal-submit");
+  const statusEl = el("room-modal-status");
+  btn.disabled = true;
+  statusEl.textContent = "正在创建协作房间并启动 CLI 成员…";
+  statusEl.dataset.error = "false";
+  try {
+    const presetRaw = el<HTMLSelectElement>("room-preset").value;
+    const isMeshOnly = presetRaw === "mesh";
+    const aAlias = el<HTMLInputElement>("room-a-alias").value.trim() || "dev";
+    const bAlias = el<HTMLInputElement>("room-b-alias").value.trim() || "reviewer";
+    const aWrite = el<HTMLInputElement>("room-a-write").checked;
+    const bWrite = el<HTMLInputElement>("room-b-write").checked;
+    const aIsolation = el<HTMLSelectElement>("room-a-isolation").value || "shared";
+    const kickoff = el<HTMLTextAreaElement>("room-kickoff").value.trim();
+    const maxHops = Math.max(1, Math.min(32, Number.parseInt(el<HTMLInputElement>("room-max-hops").value, 10) || 8));
+    const title = el<HTMLInputElement>("room-title").value.trim() || `${aAlias} ⇄ ${bAlias}`;
+    const res = (await view.services.call(SERVICE_ID, "view.room.create", {
+      title,
+      mode: isMeshOnly ? "mesh" : "hybrid",
+      ...(isMeshOnly ? {} : { preset: presetRaw }),
+      guards: { maxHops },
+      members: [
+        {
+          alias: aAlias,
+          engine: el<HTMLSelectElement>("room-a-engine").value,
+          role: el<HTMLInputElement>("room-a-role").value.trim() || "developer",
+          canWrite: aWrite,
+          isolation: aIsolation,
+          transport: "auto"
+        },
+        {
+          alias: bAlias,
+          engine: el<HTMLSelectElement>("room-b-engine").value,
+          role: el<HTMLInputElement>("room-b-role").value.trim() || "reviewer",
+          canWrite: bWrite,
+          isolation: aWrite && bWrite ? "worktree" : "shared",
+          transport: "auto"
+        }
+      ],
+      ...(kickoff ? { kickoff: { toAlias: aAlias, message: kickoff } } : {})
+    })) as unknown as { room?: PeerRoomSummary };
+    el<HTMLTextAreaElement>("room-kickoff").value = "";
+    el("room-modal").hidden = true;
+    statusEl.textContent = "";
+    await loadInitial();
+    const firstMemberId = res.room?.members[0]?.cliSessionId;
+    if (firstMemberId) await selectSession(firstMemberId, { forceFull: true });
+    setNotice(`协作房间「${title}」已启动`);
+  } catch (err) {
+    statusEl.textContent = err instanceof Error ? err.message : String(err);
+    statusEl.dataset.error = "true";
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+el("room-feed-close").addEventListener("click", () => {
+  el("room-feed-modal").hidden = true;
+  activeFeedRoomId = undefined;
+});
+el("room-feed-cancel").addEventListener("click", () => {
+  el("room-feed-modal").hidden = true;
+  activeFeedRoomId = undefined;
+});
+el("room-feed-modal").addEventListener("click", (ev) => {
+  if (ev.target === el("room-feed-modal")) {
+    el("room-feed-modal").hidden = true;
+    activeFeedRoomId = undefined;
+  }
+});
+el("room-feed-send").addEventListener("click", async () => {
+  if (!activeFeedRoomId) return;
+  const inputEl = el<HTMLInputElement>("room-feed-input");
+  const message = inputEl.value.trim();
+  if (!message) return;
+  const toAlias = el<HTMLSelectElement>("room-feed-to").value || "*";
+  try {
+    await view.services.call(SERVICE_ID, "view.room.send", {
+      roomId: activeFeedRoomId,
+      toAlias,
+      message,
+      kind: "request"
+    });
+    inputEl.value = "";
+    await openRoomFeedModal(activeFeedRoomId, false);
+  } catch (err) {
+    setNotice(err instanceof Error ? err.message : String(err), true);
+  }
+});
+el("room-feed-toggle-pause").addEventListener("click", async () => {
+  if (!activeFeedRoomId) return;
+  const room = peerRoomsList.find((r) => r.roomId === activeFeedRoomId);
+  const rpc = room?.status === "active" ? "view.room.pause" : "view.room.resume";
+  try {
+    await view.services.call(SERVICE_ID, rpc, { roomId: activeFeedRoomId });
+    await openRoomFeedModal(activeFeedRoomId, false);
+  } catch (err) {
+    setNotice(err instanceof Error ? err.message : String(err), true);
+  }
+});
+el("room-feed-stop-close").addEventListener("click", async () => {
+  if (!activeFeedRoomId) return;
+  if (!window.confirm("确定停止该协作房间内的全部 CLI 成员并关闭房间？")) return;
+  try {
+    await view.services.call(SERVICE_ID, "view.room.close", { roomId: activeFeedRoomId, stopMembers: true });
+    el("room-feed-modal").hidden = true;
+    activeFeedRoomId = undefined;
+  } catch (err) {
+    setNotice(err instanceof Error ? err.message : String(err), true);
+  }
+});
+
+// Resizable left session rail inside Fullscreen Transcript view
+(() => {
+  const STORAGE_KEY = "cotree.extcli.transcriptRailWidth.v1";
+  const DEFAULT_WIDTH = 268;
+  const MIN_WIDTH = 208;
+  const MAX_WIDTH = 440;
+  const shell = document.querySelector<HTMLElement>(".transcript-shell");
+  const handle = document.getElementById("rail-resizer");
+  if (!shell || !handle) return;
+  const clamp = (value: number) => {
+    const maxByViewport = Math.max(MIN_WIDTH, Math.floor(window.innerWidth * 0.45));
+    return Math.round(Math.min(Math.min(MAX_WIDTH, maxByViewport), Math.max(MIN_WIDTH, value)));
+  };
+  let currentWidth = DEFAULT_WIDTH;
+  try {
+    const saved = Number(window.localStorage.getItem(STORAGE_KEY));
+    if (Number.isFinite(saved) && saved >= MIN_WIDTH) currentWidth = clamp(saved);
+  } catch { /* storage unavailable */ }
+  const apply = (width: number, persist = false) => {
+    currentWidth = clamp(width);
+    shell.style.setProperty("--ext-rail-width", `${currentWidth}px`);
+    handle.setAttribute("aria-valuenow", String(currentWidth));
+    if (persist) {
+      try { window.localStorage.setItem(STORAGE_KEY, String(currentWidth)); } catch { /* ignore */ }
+    }
+  };
+  apply(currentWidth, false);
+  handle.addEventListener("dblclick", () => apply(DEFAULT_WIDTH, true));
+  handle.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    ev.preventDefault();
+    apply(currentWidth + (ev.key === "ArrowRight" ? 24 : -24), true);
+  });
+  handle.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    const startX = ev.clientX;
+    const startWidth = currentWidth;
+    const pointerId = ev.pointerId;
+    handle.dataset.resizing = "true";
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    try { handle.setPointerCapture(pointerId); } catch { /* ignore */ }
+    const onMove = (m: PointerEvent) => {
+      if (m.pointerId !== pointerId) return;
+      apply(startWidth + (m.clientX - startX), false);
+    };
+    const cleanup = (endEv?: Event) => {
+      if (endEv && "pointerId" in endEv && (endEv as PointerEvent).pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", cleanup, true);
+      window.removeEventListener("pointercancel", cleanup, true);
+      handle.removeEventListener("lostpointercapture", cleanup);
+      delete handle.dataset.resizing;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      try { if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId); } catch { /* ignore */ }
+      apply(currentWidth, true);
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", cleanup, true);
+    window.addEventListener("pointercancel", cleanup, true);
+    handle.addEventListener("lostpointercapture", cleanup);
+  });
+})();
+
 void loadInitial();

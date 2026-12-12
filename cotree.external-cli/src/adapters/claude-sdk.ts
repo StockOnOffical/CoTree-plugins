@@ -2,7 +2,9 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import {
+  createSdkMcpServer,
   query as claudeSdkQuery,
+  tool as claudeSdkTool,
   type Query as ClaudeSdkQuery,
   type SDKMessage,
   type SDKUserMessage,
@@ -10,6 +12,7 @@ import {
   type SpawnedProcess,
   type PermissionResult
 } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod/v4";
 import type { PluginServiceContext } from "@cotree/plugin-sdk/service";
 import {
   TRANSIENT_READ_RETRY_BACKOFF_MS,
@@ -274,6 +277,92 @@ export type ClaudeSdkSessionCallbacks = {
   onExit: (exitCode?: number, signal?: string) => void;
 };
 
+export type ClaudePeerToolDispatcher = (
+  toolName: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal
+) => Promise<Record<string, unknown>>;
+
+function buildInProcessClaudePeerMcpServer(dispatch: ClaudePeerToolDispatcher) {
+  const wrap =
+    (toolName: string) =>
+    async (args: Record<string, unknown>, extra: unknown) => {
+      const extraObj = extra && typeof extra === "object" ? (extra as { signal?: unknown }) : undefined;
+      const signal = extraObj?.signal instanceof AbortSignal ? extraObj.signal : undefined;
+      try {
+        const result = await dispatch(toolName, args, signal);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+          ...(result.ok === false ? { isError: true } : {})
+        };
+      } catch (err) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) })
+            }
+          ],
+          isError: true
+        };
+      }
+    };
+
+  return createSdkMcpServer({
+    name: "cotree_peer",
+    version: "1.0.0",
+    tools: [
+      claudeSdkTool(
+        "peer_list",
+        "List all CLI members in the current CoTree Peer Room, their aliases, engines, roles, write policies, transports, and live statuses.",
+        {},
+        wrap("peer_list")
+      ),
+      claudeSdkTool(
+        "peer_send",
+        "Send a direct asynchronous message to another CLI member in the room (or to='*' to broadcast) without waking CoTree.",
+        {
+          to: z.string().min(1).describe("Target member alias, or '*' to broadcast."),
+          message: z.string().min(1).describe("Message content to deliver."),
+          kind: z.enum(["request", "reply", "handoff", "review", "done"]).optional().describe("Structured message kind (defaults to 'request')."),
+          verdict: z.enum(["approved", "changes_requested"]).optional().describe("Optional review verdict for kind='review' or 'done'."),
+          replyTo: z.string().optional().describe("Optional msgId being replied to.")
+        },
+        wrap("peer_send")
+      ),
+      claudeSdkTool(
+        "peer_ask",
+        "Ask a peer CLI member a question mid-turn and wait for their reply turn to settle. Protected by cycle/deadlock detection.",
+        {
+          to: z.string().min(1).describe("Single target member alias (cannot be '*')."),
+          message: z.string().min(1).describe("Question or request for the peer."),
+          kind: z.enum(["request", "review", "handoff"]).optional().describe("Structured message kind (defaults to 'request')."),
+          timeoutSec: z.number().int().min(5).max(540).optional().describe("Max wait seconds (defaults to 180).")
+        },
+        wrap("peer_ask")
+      ),
+      claudeSdkTool(
+        "peer_inbox",
+        "Read recent messages exchanged in this CoTree Peer Room.",
+        {
+          limit: z.number().int().min(1).max(100).optional().describe("Max messages to return (defaults to 20)."),
+          onlyForMe: z.boolean().optional().describe("Only include messages addressed to you or broadcast ('*').")
+        },
+        wrap("peer_inbox")
+      ),
+      claudeSdkTool(
+        "peer_done",
+        "Mark the room collaboration objective complete/converged and wake CoTree with the final summary.",
+        {
+          summary: z.string().min(1).describe("Concise final summary of outcome and evidence."),
+          verdict: z.enum(["approved", "changes_requested"]).optional().describe("Optional final review verdict.")
+        },
+        wrap("peer_done")
+      )
+    ]
+  });
+}
+
 export class ClaudeSdkSession {
   private readonly inputQueue = new AsyncMessageQueue<SDKUserMessage>();
   private readonly abortController = new AbortController();
@@ -302,6 +391,7 @@ export class ClaudeSdkSession {
       forkSession?: boolean;
       extraArgs?: string[];
       customEnv?: Record<string, string>;
+      peerToolDispatcher?: ClaudePeerToolDispatcher;
     }
   ) {
     this.permissionMode = config.permissionMode;
@@ -349,6 +439,13 @@ export class ClaudeSdkSession {
         ...(this.config.resumeSessionAt ? { resumeSessionAt: this.config.resumeSessionAt } : {}),
         ...(this.config.forkSession ? { forkSession: true } : {}),
         ...(Object.keys(extraArgsRecord).length > 0 ? { extraArgs: extraArgsRecord } : {}),
+        ...(this.config.peerToolDispatcher
+          ? {
+              mcpServers: {
+                cotree_peer: buildInProcessClaudePeerMcpServer(this.config.peerToolDispatcher)
+              }
+            }
+          : {}),
         spawnClaudeCodeProcess: (spawnOptions) => {
           const proc = new BrokeredClaudeProcess(
             callContext,
@@ -574,6 +671,9 @@ export class ClaudeSdkSession {
       return this.awaitUserPermission(intervention, signal);
     }
 
+    if (toolName.startsWith("mcp__cotree_peer__")) {
+      return Promise.resolve({ behavior: "allow", updatedInput: toolInput });
+    }
     if (this.permissionMode === "full_access" || this.sessionAllowedTools.has(toolName)) {
       return Promise.resolve({ behavior: "allow", updatedInput: toolInput });
     }

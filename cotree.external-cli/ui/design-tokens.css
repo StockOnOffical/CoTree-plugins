@@ -1,5 +1,5 @@
 /* ============================================================================
- * CoTree × t3code × ReUI Shared Design Tokens & Primitives
+ * CoTree · Focus × ReUI (base-nova neutral) Shared Design Tokens & Primitives
  * Zero layout transitions, zero transition-all, strict WCAG >= 4.5:1 pairs
  * ============================================================================ */
 
@@ -10,96 +10,101 @@
   --ext-font-sans: "Microsoft YaHei UI", "PingFang SC", "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --ext-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
-  /* Surface ladder — aligned with CoTree Desktop Focus theme (crisp unified background & header) */
+  /* Surface ladder — exact CoTree · Focus / ReUI base-nova neutral surfaces */
   --ext-bg-sidebar: #fafafa;
   --ext-bg-canvas: var(--cotree-bg-primary, #ffffff);
   --ext-bg-header: var(--cotree-bg-primary, #ffffff);
   --ext-bg-card: #ffffff;
   --ext-bg-elevated: #ffffff;
-  --ext-bg-subtle: var(--cotree-bg-secondary, #f7f8fa);
-  --ext-bg-inset: #f2f4f7;
-  --ext-bg-hover: rgba(15, 23, 42, 0.045);
-  --ext-bg-active: rgba(97, 85, 217, 0.095);
-  --ext-bg-user-bubble: #f2f4f8;
-  --ext-bg-steer-bubble: #f3f0fe;
-  --ext-bg-code: #f7f8fa;
-  --ext-bg-code-bar: #eff1f5;
-  --ext-bg-scrim: rgba(15, 23, 42, 0.36);
+  --ext-bg-subtle: var(--cotree-bg-secondary, #f4f4f5);
+  --ext-bg-inset: #f1f2f4;
+  --ext-bg-hover: rgba(24, 24, 27, 0.042);
+  --ext-bg-active: rgba(24, 24, 27, 0.072);
+  --ext-bg-user-bubble: #f4f4f5;
+  --ext-bg-steer-bubble: #eef2f8;
+  --ext-bg-code: #fafafa;
+  --ext-bg-code-bar: #f4f4f5;
+  --ext-bg-scrim: rgba(9, 9, 11, 0.34);
 
-  /* Hairline strokes */
-  --ext-border: rgba(15, 23, 42, 0.09);
-  --ext-border-subtle: rgba(15, 23, 42, 0.065);
-  --ext-border-strong: rgba(15, 23, 42, 0.16);
+  /* Hairline strokes — crisp 1px zinc dividers */
+  --ext-border: #e4e4e7;
+  --ext-border-subtle: #eceef1;
+  --ext-border-strong: #d4d4d8;
 
-  /* Text ladder */
-  --ext-text: #151822;
-  --ext-text-secondary: #485063;
-  --ext-text-muted: #6c7489;
-  --ext-text-subtle: #8f97ab;
+  /* Text ladder — all readable roles >= 4.5:1 on white */
+  --ext-text: #18181b;
+  --ext-text-secondary: #52525b;
+  --ext-text-muted: #63636e;
+  --ext-text-subtle: #71717a;
 
-  /* Brand accent (CoTree violet) */
-  --ext-accent: #6155d9;
-  --ext-accent-hover: #5246c9;
-  --ext-accent-soft: rgba(97, 85, 217, 0.105);
-  --ext-accent-border: rgba(97, 85, 217, 0.24);
-  --ext-accent-fg: #4a3dc4;
+  /* Primary interactive surface (ReUI neutral ink / CoTree Focus) */
+  --ext-primary: #18181b;
+  --ext-primary-hover: #27272a;
+  --ext-primary-fg: #fafafa;
 
-  /* ReUI Semantic State Pairs (light mode: WCAG >= 4.5:1 verified) */
-  --ext-ok-bg: #e7f6ee;
-  --ext-ok-border: rgba(21, 128, 61, 0.18);
-  --ext-ok-fg: #166534;
-  --ext-ok-dot: #16a34a;
+  /* Subtle steel-slate accent (focus rings, links, active peer context) */
+  --ext-accent: #3b5998;
+  --ext-accent-hover: #2e477d;
+  --ext-accent-soft: rgba(59, 89, 152, 0.085);
+  --ext-accent-border: rgba(59, 89, 152, 0.22);
+  --ext-accent-fg: #2a4375;
 
-  --ext-run-bg: #eef0ff;
-  --ext-run-border: rgba(97, 85, 217, 0.22);
-  --ext-run-fg: #4a3dc4;
-  --ext-run-dot: #6155d9;
+  /* ReUI Semantic Badge Pairs (-light for live states, outline for idle/exited) */
+  --ext-ok-bg: rgba(16, 185, 129, 0.09);
+  --ext-ok-border: rgba(5, 150, 105, 0.20);
+  --ext-ok-fg: #065f46;
+  --ext-ok-dot: #10b981;
 
-  --ext-warn-bg: #fef4e6;
+  --ext-run-bg: rgba(37, 99, 235, 0.08);
+  --ext-run-border: rgba(37, 99, 235, 0.20);
+  --ext-run-fg: #1d4ed8;
+  --ext-run-dot: #2563eb;
+
+  --ext-warn-bg: rgba(217, 119, 6, 0.09);
   --ext-warn-border: rgba(180, 83, 9, 0.22);
-  --ext-warn-fg: #9a3412;
+  --ext-warn-fg: #92400e;
   --ext-warn-dot: #d97706;
 
-  --ext-err-bg: #fdecef;
-  --ext-err-border: rgba(190, 18, 60, 0.22);
-  --ext-err-fg: #b91c3b;
-  --ext-err-dot: #dc264c;
+  --ext-err-bg: rgba(220, 38, 38, 0.08);
+  --ext-err-border: rgba(185, 28, 28, 0.20);
+  --ext-err-fg: #991b1b;
+  --ext-err-dot: #dc2626;
 
-  --ext-idle-bg: #eef0f5;
-  --ext-idle-border: rgba(15, 23, 42, 0.08);
-  --ext-idle-fg: #525a6e;
-  --ext-idle-dot: #8e96aa;
+  --ext-idle-bg: transparent;
+  --ext-idle-border: #e4e4e7;
+  --ext-idle-fg: #52525b;
+  --ext-idle-dot: #a1a1aa;
 
-  /* Provider brand identity hues */
-  --ext-provider-codex: #151822;
-  --ext-provider-claude: #d97757;
-  --ext-provider-antigravity: #6155d9;
-  --ext-provider-gemini: #3b82f6;
+  /* Provider identity hues — restrained technical palette (zero loud violet) */
+  --ext-provider-codex: #18181b;
+  --ext-provider-claude: #c96442;
+  --ext-provider-antigravity: #3b5998;
+  --ext-provider-gemini: #2563eb;
   --ext-provider-opencode: #0f766e;
-  --ext-provider-qwen: #6366f1;
-  --ext-provider-kiro: #7c3aed;
+  --ext-provider-qwen: #3b6998;
+  --ext-provider-kiro: #475569;
   --ext-provider-goose: #c2410c;
-  --ext-provider-acp: #475569;
+  --ext-provider-acp: #52525b;
 
   /* Diff semantics */
-  --ext-diff-add-bg: rgba(22, 163, 74, 0.10);
-  --ext-diff-add-fg: #15803d;
-  --ext-diff-del-bg: rgba(220, 38, 76, 0.10);
-  --ext-diff-del-fg: #b91c3b;
-  --ext-diff-hunk-fg: #4a3dc4;
+  --ext-diff-add-bg: rgba(16, 185, 129, 0.10);
+  --ext-diff-add-fg: #065f46;
+  --ext-diff-del-bg: rgba(220, 38, 38, 0.09);
+  --ext-diff-del-fg: #991b1b;
+  --ext-diff-hunk-fg: #2a4375;
 
-  /* Shadows (static — never transitioned) */
-  --ext-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --ext-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px -6px rgba(15, 23, 42, 0.06);
-  --ext-shadow-composer: 0 1px 2px rgba(15, 23, 42, 0.05), 0 10px 28px -12px rgba(15, 23, 42, 0.12);
-  --ext-shadow-popover: 0 8px 24px -4px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.07);
-  --ext-shadow-modal: 0 24px 64px -16px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  /* Shadows — strictly floating layers only; resting cards use 1px border only */
+  --ext-shadow-xs: 0 1px 1px rgba(9, 9, 11, 0.03);
+  --ext-shadow-card: none;
+  --ext-shadow-composer: 0 2px 10px -4px rgba(9, 9, 11, 0.08), 0 1px 2px rgba(9, 9, 11, 0.04);
+  --ext-shadow-popover: 0 8px 24px -6px rgba(9, 9, 11, 0.14), 0 2px 6px -2px rgba(9, 9, 11, 0.06);
+  --ext-shadow-modal: 0 20px 56px -14px rgba(9, 9, 11, 0.24), 0 4px 14px -4px rgba(9, 9, 11, 0.08);
 
-  /* Radii & layout */
+  /* Radii — aligned with CoTree Desktop ReUI Nova ladder */
   --ext-radius-sm: 6px;
-  --ext-radius-md: 10px;
-  --ext-radius-lg: 14px;
-  --ext-radius-xl: 16px;
+  --ext-radius-md: 8px;
+  --ext-radius-lg: 10px;
+  --ext-radius-xl: 12px;
   --ext-chat-max-w: 47rem;
 
   /* Motion curve (ReUI house motion) */
@@ -107,8 +112,8 @@
 }
 
 :root[data-theme-name="nous"] {
-  --ext-bg-canvas: #f7f8fb;
-  --ext-bg-header: #f7f8fb;
+  --ext-bg-canvas: #f8f9fb;
+  --ext-bg-header: #f8f9fb;
   --ext-bg-sidebar: #f3f4f7;
 }
 
@@ -124,79 +129,84 @@
   --ext-bg-sidebar: #1e1f22;
   --ext-bg-canvas: #1b1c1f;
   --ext-bg-header: #1b1c1f;
-  --ext-bg-card: #222328;
+  --ext-bg-card: #202126;
   --ext-bg-elevated: #282930;
-  --ext-bg-subtle: #23242a;
-  --ext-bg-inset: #1f2026;
-  --ext-bg-hover: rgba(255, 255, 255, 0.058);
-  --ext-bg-active: rgba(137, 125, 245, 0.16);
-  --ext-bg-user-bubble: #262830;
-  --ext-bg-steer-bubble: #29243b;
-  --ext-bg-code: #1f2026;
-  --ext-bg-code-bar: #262830;
+  --ext-bg-subtle: #25262b;
+  --ext-bg-inset: #16171a;
+  --ext-bg-hover: rgba(255, 255, 255, 0.055);
+  --ext-bg-active: rgba(255, 255, 255, 0.09);
+  --ext-bg-user-bubble: #27282e;
+  --ext-bg-steer-bubble: #232938;
+  --ext-bg-code: #18191d;
+  --ext-bg-code-bar: #23242a;
   --ext-bg-scrim: rgba(4, 6, 10, 0.64);
 
-  --ext-border: rgba(255, 255, 255, 0.092);
-  --ext-border-subtle: rgba(255, 255, 255, 0.055);
-  --ext-border-strong: rgba(255, 255, 255, 0.165);
+  --ext-border: rgba(255, 255, 255, 0.10);
+  --ext-border-subtle: rgba(255, 255, 255, 0.065);
+  --ext-border-strong: rgba(255, 255, 255, 0.18);
 
-  --ext-text: #edeef2;
-  --ext-text-secondary: #b7becd;
-  --ext-text-muted: #848ca0;
-  --ext-text-subtle: #636b7f;
+  --ext-text: #eceef2;
+  --ext-text-secondary: #b6bcc8;
+  --ext-text-muted: #9097a8;
+  --ext-text-subtle: #7d8494;
 
-  --ext-accent: #7f74f2;
-  --ext-accent-hover: #9086f7;
-  --ext-accent-soft: rgba(127, 116, 242, 0.16);
-  --ext-accent-border: rgba(127, 116, 242, 0.32);
-  --ext-accent-fg: #bbb4ff;
+  /* Inverted ReUI dark primary CTA */
+  --ext-primary: #eceef2;
+  --ext-primary-hover: #ffffff;
+  --ext-primary-fg: #18181b;
 
-  --ext-ok-bg: rgba(52, 211, 153, 0.13);
-  --ext-ok-border: rgba(52, 211, 153, 0.25);
+  --ext-accent: #82a0e6;
+  --ext-accent-hover: #9ab3ee;
+  --ext-accent-soft: rgba(130, 160, 230, 0.14);
+  --ext-accent-border: rgba(130, 160, 230, 0.28);
+  --ext-accent-fg: #b4c7f5;
+
+  --ext-ok-bg: rgba(52, 211, 153, 0.12);
+  --ext-ok-border: rgba(52, 211, 153, 0.24);
   --ext-ok-fg: #6ee7b7;
   --ext-ok-dot: #34d399;
 
-  --ext-run-bg: rgba(127, 116, 242, 0.16);
-  --ext-run-border: rgba(127, 116, 242, 0.30);
-  --ext-run-fg: #bbb4ff;
-  --ext-run-dot: #9086f7;
+  --ext-run-bg: rgba(96, 165, 250, 0.14);
+  --ext-run-border: rgba(96, 165, 250, 0.28);
+  --ext-run-fg: #93c5fd;
+  --ext-run-dot: #60a5fa;
 
-  --ext-warn-bg: rgba(245, 158, 11, 0.15);
-  --ext-warn-border: rgba(245, 158, 11, 0.28);
+  --ext-warn-bg: rgba(251, 191, 36, 0.12);
+  --ext-warn-border: rgba(251, 191, 36, 0.24);
   --ext-warn-fg: #fcd34d;
   --ext-warn-dot: #f59e0b;
 
-  --ext-err-bg: rgba(244, 63, 94, 0.15);
-  --ext-err-border: rgba(244, 63, 94, 0.30);
-  --ext-err-fg: #fda4af;
-  --ext-err-dot: #fb7185;
+  --ext-err-bg: rgba(248, 113, 113, 0.13);
+  --ext-err-border: rgba(248, 113, 113, 0.26);
+  --ext-err-fg: #fca5a5;
+  --ext-err-dot: #f87171;
 
-  --ext-idle-bg: rgba(255, 255, 255, 0.065);
-  --ext-idle-border: rgba(255, 255, 255, 0.10);
-  --ext-idle-fg: #9fa7ba;
-  --ext-idle-dot: #6f778c;
+  --ext-idle-bg: transparent;
+  --ext-idle-border: rgba(255, 255, 255, 0.11);
+  --ext-idle-fg: #9ca3b3;
+  --ext-idle-dot: #71788a;
 
-  --ext-provider-codex: #edeef2;
+  --ext-provider-codex: #eceef2;
   --ext-provider-claude: #e58d6e;
-  --ext-provider-antigravity: #a298ff;
+  --ext-provider-antigravity: #8aa6e8;
   --ext-provider-gemini: #60a5fa;
   --ext-provider-opencode: #5eead4;
-  --ext-provider-qwen: #818cf8;
-  --ext-provider-kiro: #c4b5fd;
+  --ext-provider-qwen: #7faad4;
+  --ext-provider-kiro: #94a3b8;
   --ext-provider-goose: #fb923c;
   --ext-provider-acp: #94a3b8;
 
-  --ext-diff-add-bg: rgba(52, 211, 153, 0.14);
+  --ext-diff-add-bg: rgba(52, 211, 153, 0.13);
   --ext-diff-add-fg: #6ee7b7;
-  --ext-diff-del-bg: rgba(244, 63, 94, 0.16);
-  --ext-diff-del-fg: #fda4af;
-  --ext-diff-hunk-fg: #bbb4ff;
+  --ext-diff-del-bg: rgba(248, 113, 113, 0.14);
+  --ext-diff-del-fg: #fca5a5;
+  --ext-diff-hunk-fg: #b4c7f5;
 
-  --ext-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --ext-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 16px -8px rgba(0, 0, 0, 0.45);
-  --ext-shadow-composer: 0 1px 2px rgba(0, 0, 0, 0.32), 0 14px 32px -14px rgba(0, 0, 0, 0.72);
-  --ext-shadow-popover: 0 12px 32px -6px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.09);
-  --ext-shadow-modal: 0 28px 72px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.10);
+  --ext-shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.22);
+  --ext-shadow-card: none;
+  --ext-shadow-composer: 0 4px 18px -6px rgba(0, 0, 0, 0.56), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --ext-shadow-popover: 0 12px 32px -6px rgba(0, 0, 0, 0.62), 0 2px 8px -2px rgba(0, 0, 0, 0.36);
+  --ext-shadow-modal: 0 24px 64px -16px rgba(0, 0, 0, 0.78), 0 4px 16px -4px rgba(0, 0, 0, 0.42);
 }
 
 /* ============================================================================
@@ -220,7 +230,13 @@ body.cotree-plugin-view {
   line-height: 1.5;
   color: var(--ext-text);
   background: var(--ext-bg-canvas);
+  caret-color: var(--ext-accent);
   -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--ext-accent-soft);
+  color: var(--ext-text);
 }
 
 button,
@@ -330,16 +346,16 @@ button:disabled {
   gap: 6px;
   min-height: 0;
   height: 30px;
-  padding: 0 11px;
-  border-radius: 8px;
+  padding: 0 10px;
+  border-radius: var(--ext-radius-sm);
   border: 1px solid var(--ext-border);
   background: var(--ext-bg-card);
   color: var(--ext-text);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  box-shadow: var(--ext-shadow-xs);
+  box-shadow: none;
   transition: background-color 150ms, border-color 150ms, color 150ms, transform 150ms;
 }
 
@@ -351,19 +367,20 @@ button:disabled {
 
 .cotree-button:active:not(:disabled),
 .reui-btn:active:not(:disabled) {
-  transform: translateY(0.5px);
+  transform: translateY(1px);
 }
 
 .cotree-button[data-variant="primary"],
 .reui-btn[data-variant="primary"] {
-  background: var(--ext-accent);
-  border-color: transparent;
-  color: #ffffff;
+  background: var(--ext-primary);
+  border-color: var(--ext-primary);
+  color: var(--ext-primary-fg);
 }
 
 .cotree-button[data-variant="primary"]:hover:not(:disabled),
 .reui-btn[data-variant="primary"]:hover:not(:disabled) {
-  background: var(--ext-accent-hover);
+  background: var(--ext-primary-hover);
+  border-color: var(--ext-primary-hover);
 }
 
 .cotree-button[data-variant="ghost"],
@@ -474,8 +491,9 @@ button:disabled {
   color: var(--ext-accent-fg);
 }
 .cli-mini-btn.accent:hover:not(:disabled) {
-  background: var(--ext-accent);
-  color: #ffffff;
+  background: var(--ext-primary);
+  border-color: var(--ext-primary);
+  color: var(--ext-primary-fg);
 }
 .cli-mini-btn.danger-text:hover:not(:disabled) {
   background: var(--ext-err-bg);
@@ -499,15 +517,15 @@ button:disabled {
   color: var(--ext-text);
 }
 
-/* ReUI Semantic Badges (-light recipes) */
+/* ReUI Semantic Badges (-light for live states, outline for neutral/idle) */
 .cli-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--ext-radius-sm);
+  font-size: 11px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -547,10 +565,10 @@ button:disabled {
   color: var(--ext-text-secondary);
 }
 
-/* Status dots — ambient pulse ONLY on active running state (max 3 per view, reduced-motion safe) */
+/* Status dots — ambient pulse ONLY on active running state (reduced-motion safe) */
 .status-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   flex-shrink: 0;
   background: var(--ext-idle-dot);
@@ -574,17 +592,17 @@ button:disabled {
 .cotree-textarea {
   width: 100%;
   min-height: 0;
-  border-radius: 8px;
+  border-radius: var(--ext-radius-sm);
   border: 1px solid var(--ext-border);
   background: var(--ext-bg-card);
   color: var(--ext-text);
-  font-size: 12.5px;
-  padding: 6px 10px;
+  font-size: 12px;
+  padding: 5px 9px;
   transition: border-color 150ms, background-color 150ms;
 }
 .cotree-input,
 .cotree-select {
-  height: 32px;
+  height: 30px;
 }
 .cotree-textarea {
   line-height: 1.5;
@@ -644,13 +662,75 @@ button:disabled {
   line-height: 1;
 }
 
-/* Segmented Tabs (ReUI Tabs) */
+/* Inline Dot Separator (ReUI house default) */
+.reui-dot-sep {
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--ext-border-strong);
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+/* ReUI Line Tabs (matches CoTree Desktop navbar & right-panel tab strip) */
+.reui-tabs-line {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--ext-border);
+  background: var(--ext-bg-header);
+  flex-shrink: 0;
+}
+.reui-tabs-line .tab-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ext-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 150ms;
+}
+.reui-tabs-line .tab-btn::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ext-text);
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.reui-tabs-line .tab-btn:hover {
+  color: var(--ext-text);
+}
+.reui-tabs-line .tab-btn.active {
+  color: var(--ext-text);
+  font-weight: 600;
+}
+.reui-tabs-line .tab-btn.active::after {
+  opacity: 1;
+}
+
+/* Segmented Tabs (ReUI Tabs default variant) */
 .reui-segmented {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: 8px;
-  background: var(--ext-bg-inset);
+  border-radius: var(--ext-radius-md);
+  background: var(--ext-bg-subtle);
   border: 1px solid var(--ext-border-subtle);
   gap: 2px;
 }
@@ -761,9 +841,9 @@ button:disabled {
   overflow-y: auto;
   background: var(--ext-bg-card);
   border: 1px solid var(--ext-border);
-  border-radius: 16px;
+  border-radius: var(--ext-radius-xl);
   box-shadow: var(--ext-shadow-modal);
-  padding: 20px 22px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;

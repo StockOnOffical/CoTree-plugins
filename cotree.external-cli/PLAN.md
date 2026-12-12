@@ -90,3 +90,53 @@ If a future host milestone adds `source: "user"` to `PluginNativeExecutableDecla
     - **Antigravity (`agy.exe` `1.5.14`)**: `start` with `reasoningEffort="high"` returned explicit `unsupported=true`; `wait` received live upstream geo-eligibility error (`Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location`); `stop(mode="interrupt")` succeeded via `stdin_eof` (`stopped=true`); `stop(mode="kill")` succeeded.
     - **Uninstalled CLIs (`gemini`, `opencode`, `qwen`, `kiro`, `goose`, `acp`, `aider`, `cline`, `cursor-agent`, `copilot`, `amp`, `droid`)**: `inspect` accurately reported `available=false`, `authStatus.status=missing`, `errorCode=EXTERNAL_CLI_BINARY_MISSING`, and actionable remediation commands; real binaries marked `untested`, protocol & degradation verified via fake ACP agents.
   - UI regression: all 22 `view.*` RPC handlers verified intact (`view.inspect`, `view.models`, `view.setPreference`, `view.list`, `view.read`, `view.focus`, `view.transcript`, `view.transcriptPage`, `view.blockDetail`, `view.start`, `view.steer`, `view.respond`, `view.stop`, `view.queue`, `view.setModes`, `view.compact`, `view.fork`, `view.handoff`, `view.undoTurn`, `view.listNativeSessions`, `view.importNative`, `view.listFiles`); `ui/app.js` & `ui/transcript.js` bundled cleanly in `0.8.0`.
+
+---
+
+# `cotree.external-cli` v0.10.0 Upgrade (`0.8.8` -> `0.10.0`, 2026-12-06)
+
+## Scope Delivered
+
+1. **Zero Wrapper Agent Templates (`11 -> 0`)**:
+   - Removed all 11 redundant CLI subagent wrapper templates (`codex-worker`, `claude-worker`, `antigravity-worker`, `gemini-worker`, `opencode-worker`, `qwen-worker`, `kiro-worker`, `goose-worker`, `acp-worker`, `cli-worker`, `coordinator`) from `src/manifest.ts`; set `capabilities.agents: false` and removed unused `permissions.tools` (`SessionQuery`/`SessionMessage`/`SessionControl`/`SessionWorktree`).
+   - CoTree sessions and Group workers now call plugin tools directly via `ToolSearch` without double-wrapping.
+   - Updated `tests/kernel/async-wake-and-durable-park.test.ts`, `tests/plugin-runtime/external-cli-plugin.test.ts`, and `tests/plugin-runtime/external-cli-v080-capabilities.test.ts`.
+2. **Native External `git worktree` Isolation (`isolation: "worktree"`)**:
+   - Added controlled host capability `workspace.worktree` (`worktree.root` operation in `packages/plugins/src/service-contract.ts`, `host-service-child.ts`, `service-runtime.ts`, `packages/plugin-sdk/src/service.ts`).
+   - Always resolves root under user-managed storage (`getWorkspaceStoragePaths(workspace).managedDir/plugin-worktrees/<pluginId>/<serviceId>`) so worktrees remain strictly **outside** the tracked repository even under `COTREE_STORAGE_MODE=workspace`.
+   - Exposed `isolation`, `worktreeBaseRef`, and `keepWorktreeOnStop` on `start` and inline `room` member creation, with `git-checkpoints.ts` helpers (`createManagedGitWorktree`, `removeManagedGitWorktree`, `computeGitWorkingTreeFingerprint`), pre-dispatch rollback, `stop(mode="kill")` cleanup when `keepWorktreeOnStop=false`, and `delete` cleanup.
+3. **Unified `Peer Hub` Autonomous Multi-CLI Collaboration (`room` tool, zero CoTree LLM middleman turns)**:
+   - Shared kernel (`src/peer-hub.ts`, `src/service.ts`) unifying all 3 schemes:
+     - **Workflow Engine**: declarative presets (`dev_review`, `dev_test_fix`, `debate`) and custom rules (`on: turn_completed | review_changes_requested | review_approved`; no regex/keyword guessing on free prose).
+     - **Universal Envelope Router**: explicit `<<<PEER_SEND ...>>>...<<<END_PEER_SEND>>>` blocks across all 9 engines.
+     - **Native Peer-Bus MCP** (5 tools: `peer_list`, `peer_send`, `peer_ask`, `peer_inbox`, `peer_done`): Claude interactive in-process SDK MCP (`createSdkMcpServer` + `tool` + `zod/v4` in `src/adapters/claude-sdk.ts`); Codex / ACP (`gemini`, `opencode`, `qwen`, `kiro`, `goose`, `acp`) / Claude oneshot via standalone bundled `dist/peer-mcp-shim.mjs` (NDJSON + `Content-Length` framing) over host-brokered `127.0.0.1:0` loopback JSON-RPC bridge (`peer.bridge`, per-member SHA-256-hashed 256-bit Bearer tokens, `<= 256 KiB` body/response caps, `res.once("close")` abort); Antigravity (`agy`) honestly degrades to `envelope` with `transportReason`.
+   - Guardrails: `maxHops` (default 8, max 32), `maxWallTimeMs` (default 30m, max 4h), `maxNoDiffRounds` (git tree fingerprint), `dedupeWindowMs` (SHA-256), `peer_ask` directed wait-for cycle/deadlock detection, concurrent shared-directory write guard, human-first auto-pause on `view.steer`, and single room-level `waitRef` / `session.wake` (`cli.room.updated`).
+4. **Dual-View UI & Documentation**:
+   - Added `ui/peer-rooms.ts`, styles in `ui/transcript-shared.css`, directional `peer_message` jump cards in `ui/render-blocks.ts`, `isolation: "worktree"` selectors & live Peer Room strip/feed in Sidecar (`ui/index.html`, `ui/app.ts`) and Fullscreen Transcript (`ui/transcript.html`, `ui/transcript.ts`, including Create Room wizard & inline operator send), plus `view.room.{list,create,status,send,pause,resume,close}` RPCs while retaining all existing `view.*` RPCs and 14 prior tools.
+   - Updated `README.md` and `skills/external-cli/SKILL.md` for `v0.10.0`.
+
+## v0.10.0 Build & Verification Log (2026-12-06)
+
+- **Build (`npm --prefix d:\CoTree\plugins\cotree.external-cli run typecheck; npm --prefix d:\CoTree\plugins\cotree.external-cli run build`)**: exit `0`
+  - `archivePath`: `d:\CoTree\plugins\cotree.external-cli\artifacts\build-IyWSPZ\cotree.external-cli-0.10.0.zip`
+  - `sha256`: `339de0296a118c9de01adea05925df474fe27dbc932c3d242235450ea2a0f0b1`
+  - `digest`: `9df1bb83d81bc19d04661419c073d7c3efbfd4e73bf794a4efc132af04a14cf5`
+  - Manifest summary: `tools: 15, skills: 1, agents: 0, views: 2`, `dist/`: `index.mjs`, `service.mjs`, `peer-mcp-shim.mjs`
+- **Repository typecheck & audits (`pnpm typecheck`)**: exit `0`
+  - `[brand-residuals] PASS: 7004 current files; 580 direct plugin inputs`
+  - `[plugin-sources] PASS`, `[generated-js] PASS`
+  - `audit-no-regex-triggers`: `0 error(s), 0 warning(s)`
+  - `audit-no-unattributed-unknown`: `3440 source files checked; no unattributed literals`
+  - `tsc -p tsconfig.json --noEmit`: 0 errors
+- **Vitest suites**:
+  - `tests/plugin-runtime/external-cli-peer-rooms-and-worktree.test.ts`: **4/4 passed** (pure contracts, 0 agent templates, external worktree outside repo + auto-clean, shared-write guard, Workflow+Envelope `dev_review` with exact 1 `session.wake`, live `127.0.0.1` `peer.bridge` `401` unauth check + `dist/peer-mcp-shim.mjs` `peer_ask` + cycle/deadlock detection + `maxHops` trip + `view.steer` auto-pause, `Content-Length` framing)
+  - `tests/plugin-runtime/external-cli-event-wake.test.ts`: **7/7 passed** (note: failed once under heavy parallel CPU contention on 1.5s mock timer at line 549, passed 7/7 cleanly sequentially)
+  - `tests/plugin-runtime/external-cli-v080-capabilities.test.ts`: **3/3 passed**
+  - `tests/plugin-runtime/external-cli-plugin.test.ts`: **7/7 passed**
+  - `tests/kernel/async-wake-and-durable-park.test.ts`: **8/8 passed**
+  - `tests/plugin-runtime/external-cli-timeout-and-notice.test.ts`: **5/5 passed**
+  - `tests/plugin-runtime/first-party-code-plugins.test.ts`: **8/8 passed**
+  - `tests/plugin-runtime/plugin-external-cli-host-enhancements.test.ts`: **6/6 passed**
+  - `tests/plugin-runtime/memleak-opt04-external-cli-and-service-idle.test.ts`: **6/6 passed**
+  - `tests/plugin-runtime/plugin-service-runtime.test.ts`: **30/32 passed**; 2 unrelated pre-existing failures on `expectedProvider` bound-descriptor upgrade invalidation (`cotree.computer-use` & `fixture.browser-alternate` at line 297 — untouched by this change).
+- **Note on real binaries**: Not re-run against paid/upstream model endpoints in v0.10.0 test pass; live local `codex-cli 0.170.0` (`C:\Users\Deon\AppData\Local\Microsoft\WinGet\Links\codex.exe`) was observed healthy during diagnostic probe (`authStatus: ok`). Desktop host binary must be rebuilt with the `packages/plugins` changes to enable `peer.bridge` and `workspace.worktree`; older hosts honestly degrade `peer.bridge` members to `envelope` transport.

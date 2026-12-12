@@ -190,6 +190,7 @@ export type BlockActionCallbacks = {
   onRevisePlan?: (planText: string) => void;
   onForkAtTurn?: (turnIndex: number) => void;
   onUndoTurn?: (turnIndex: number, canUndoFiles: boolean, hasCheckpoint: boolean) => void;
+  onOpenPeerSession?: (cliSessionId: string) => void;
 };
 
 export type BlockDomHandle = {
@@ -292,6 +293,74 @@ export function createBlockDomHandle(
       replaceBlock(next) {
         block = { ...next };
         body.textContent = next.text;
+      },
+      dispose: stopThinkingTimer
+    };
+  }
+
+  // 0. Cross-session Peer Message card (autonomous CLI-to-CLI hop inside Peer Hub)
+  if (block.kind === "peer_message") {
+    const meta = block.meta ?? {};
+    const direction = meta.direction === "outbound" ? "outbound" : "inbound";
+    const fromAlias = typeof meta.fromAlias === "string" ? meta.fromAlias : "";
+    const toAlias = typeof meta.toAlias === "string" ? meta.toAlias : "";
+    const kind = typeof meta.kind === "string" ? meta.kind : "request";
+    const verdict = typeof meta.verdict === "string" ? meta.verdict : undefined;
+    const transport = typeof meta.transport === "string" ? meta.transport : "envelope";
+    const hop = typeof meta.hop === "number" ? meta.hop : 0;
+    const maxHops = typeof meta.maxHops === "number" ? meta.maxHops : 8;
+    const peerSessionId = typeof meta.peerSessionId === "string" ? meta.peerSessionId : undefined;
+
+    const card = document.createElement("div");
+    card.className = `peer-msg-card is-${direction}`;
+    card.dataset.blockId = block.id;
+
+    const head = document.createElement("div");
+    head.className = "cli-row cli-between peer-msg-head";
+    const left = document.createElement("div");
+    left.className = "cli-row";
+    left.append(createUiIcon("arrowLeftRight", 12));
+    const dirLabel = document.createElement("strong");
+    dirLabel.textContent = fromAlias && toAlias ? `${fromAlias} → ${toAlias}` : stripAnsi(block.title);
+    const kindPill = document.createElement("span");
+    const kindTone = verdict === "approved" || kind === "done" ? "ok" : verdict === "changes_requested" ? "warn" : "idle";
+    kindPill.className = `cli-pill ${kindTone}`;
+    const trLabel = transport === "mcp" ? "MCP" : transport === "workflow" ? "Workflow" : transport === "human" ? "人工" : "信封";
+    kindPill.textContent = `${direction === "outbound" ? "发出" : "收到"} · ${kind}${verdict ? `/${verdict}` : ""}`;
+    const hopSpan = document.createElement("span");
+    hopSpan.className = "room-hop-badge tabular-nums";
+    hopSpan.textContent = `${trLabel} · Hop ${hop}/${maxHops}`;
+    left.append(dirLabel, kindPill, hopSpan);
+
+    head.append(left);
+    if (peerSessionId && callbacks.onOpenPeerSession) {
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "mini-link-btn";
+      jumpBtn.textContent = direction === "outbound" ? `跳转 ${toAlias || "对方"}` : `跳转 ${fromAlias || "对方"}`;
+      jumpBtn.addEventListener("click", () => callbacks.onOpenPeerSession?.(peerSessionId));
+      head.append(jumpBtn);
+    }
+
+    const body = document.createElement("pre");
+    body.className = "cli-pre compact peer-msg-body";
+    body.textContent = stripAnsi(block.text || "");
+    card.append(head, body);
+
+    return {
+      blockId: block.id,
+      kind: block.kind,
+      element: card,
+      appendDelta(delta) {
+        block.text += delta;
+        body.textContent = stripAnsi(block.text);
+      },
+      updateStatus(status) {
+        block.status = status;
+      },
+      replaceBlock(next) {
+        block = { ...next };
+        body.textContent = stripAnsi(next.text || "");
       },
       dispose: stopThinkingTimer
     };
@@ -1299,6 +1368,8 @@ export function createTurnDomHandle(
         return "队列";
       case "handoff":
         return "交接";
+      case "peer":
+        return "协作";
       default:
         return "追问";
     }

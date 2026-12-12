@@ -28,8 +28,11 @@ import {
   type CliSessionTranscript,
   type CliTimelineEvent,
   type CliTranscriptDelta,
-  type CliTranscriptTurn
+  type CliTranscriptTurn,
+  type PeerMessage,
+  type PeerRoomSummary
 } from "../src/shared.js";
+import { renderPeerRoomFeed, renderPeerRoomsStrip, roomStatusDisplay } from "./peer-rooms.js";
 import {
   createTurnDomHandle,
   engineDisplayName,
@@ -72,6 +75,7 @@ type InspectResult = {
     defaultPermissionMode?: CliPermissionMode;
   };
   sessions: CliSessionSummary[];
+  rooms?: PeerRoomSummary[];
   focusedCliSessionId?: string | null;
   focusedByRequest?: boolean;
 };
@@ -83,6 +87,7 @@ type TranscriptResponse = {
   enginePreferences?: Partial<Record<CliEngine, CliEnginePreference>>;
   defaultPermissionMode?: CliPermissionMode;
   sessions?: CliSessionSummary[];
+  rooms?: PeerRoomSummary[];
   transcript?: CliSessionTranscript | null;
   incremental?: boolean;
   latestSeq?: number;
@@ -106,6 +111,7 @@ type CardHandle = {
   iconHost: HTMLSpanElement;
   titleEl: HTMLSpanElement;
   agentPill: HTMLSpanElement;
+  tagPill: HTMLSpanElement;
   silencePill: HTMLSpanElement;
   statusPill: HTMLSpanElement;
   activityEl: HTMLDivElement;
@@ -138,6 +144,8 @@ const view = {
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let sessions: CliSessionSummary[] = [];
+let peerRoomsList: PeerRoomSummary[] = [];
+let openSidecarRoomFeedId: string | undefined;
 let enginesMap: EnginesInspectMap = {};
 let enginePreferences: Partial<Record<CliEngine, CliEnginePreference>> = {};
 let defaultPermissionMode: CliPermissionMode = "full_access";
@@ -193,14 +201,16 @@ function createMenuRowContent(icon: UiIconName, label: string, rightText?: strin
 
 function hydrateStaticChrome(): void {
   // List page chrome
-  setIconAndText(el("open-transcript"), "maximize2", "全屏会话", 13);
+  setOnlyIcon(el("open-transcript"), "maximize2", 14);
+  setIconAndText(el("btn-toggle-launcher"), "plus", "新建", 13);
+  setIconAndText(el("empty-new-btn"), "plus", "新建会话", 13);
   setOnlyIcon(el("refresh"), "refresh", 14);
   el("approvals-title").replaceChildren(createUiIcon("shield", 14), document.createTextNode("待审批 / 待确认"));
   el("launcher-summary-left").replaceChildren(
-    createUiIcon("plus", 14),
-    document.createTextNode("启动外部 Agent CLI")
+    createUiIcon("terminal", 13),
+    document.createTextNode("新建外部 CLI 会话")
   );
-  el("launcher-chevron").replaceChildren(createUiIcon("chevronDown", 14));
+  el("launcher-chevron").replaceChildren(createUiIcon("x", 13));
   setIconAndText(el("start-refresh-models"), "refresh", "刷新模型", 12);
   el("empty-icon").replaceChildren(createUiIcon("terminal", 18));
 
@@ -237,6 +247,7 @@ function hydrateStaticChrome(): void {
 
   setOnlyIcon(el("detail-handoff-close"), "x", 15);
   setOnlyIcon(el("detail-lightbox-close"), "x", 15);
+  setOnlyIcon(el("sidecar-room-feed-close"), "x", 15);
 }
 
 function syncDetailRawMenuLabel(): void {
@@ -440,8 +451,8 @@ function renderWorkspaceContextBar(controlWorkspace?: string): void {
   bar.hidden = false;
   bar.title = `当前绑定工作区：${controlWorkspace}`;
   const label = document.createElement("span");
-  label.textContent = `工作区 · ${formatWorkspaceLabel(controlWorkspace)}`;
-  bar.replaceChildren(createUiIcon("folder", 12), label);
+  label.textContent = formatWorkspaceLabel(controlWorkspace);
+  bar.replaceChildren(createUiIcon("folder", 11), label);
 }
 
 function renderEngines(): void {
@@ -507,6 +518,7 @@ function matchesFilter(session: CliSessionSummary): boolean {
 function createCardHandle(session: CliSessionSummary): CardHandle {
   const card = document.createElement("article");
   card.dataset.sessionId = session.cliSessionId;
+  card.tabIndex = 0;
 
   const head = document.createElement("div");
   head.className = "cli-row cli-between";
@@ -520,7 +532,10 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
   agentPill.className = "agent-origin-pill";
   agentPill.textContent = "智能体";
   agentPill.hidden = true;
-  left.append(iconHost, titleEl, agentPill);
+  const tagPill = document.createElement("span");
+  tagPill.className = "agent-origin-pill cli-mono";
+  tagPill.hidden = true;
+  left.append(iconHost, titleEl, agentPill, tagPill);
 
   const pills = document.createElement("div");
   pills.className = "session-head-pills";
@@ -534,39 +549,25 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
   const activityEl = document.createElement("div");
   activityEl.className = "session-activity";
 
+  const foot = document.createElement("div");
+  foot.className = "session-foot";
   const metaEl = document.createElement("div");
   metaEl.className = "session-meta";
 
-  const actions = document.createElement("div");
-  actions.className = "session-actions";
-  const actionsLeft = document.createElement("div");
-  actionsLeft.className = "session-actions-left";
-  const actionsRight = document.createElement("div");
-  actionsRight.className = "session-actions-right";
-
-  const viewInlineBtn = document.createElement("button");
-  viewInlineBtn.type = "button";
-  viewInlineBtn.className = "cotree-button compact-btn";
-  viewInlineBtn.dataset.variant = "primary";
-  setIconAndText(viewInlineBtn, "messageSquare", "查看内容", 13);
-  viewInlineBtn.title = "直接在右侧栏展开会话详情与全部控制";
-  viewInlineBtn.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    void openDetailSession(session.cliSessionId);
-  });
+  const actionsInline = document.createElement("div");
+  actionsInline.className = "session-actions-inline";
 
   const toggleSteerBtn = document.createElement("button");
   toggleSteerBtn.type = "button";
-  toggleSteerBtn.className = "cotree-button compact-btn";
-  toggleSteerBtn.dataset.variant = "ghost";
-  toggleSteerBtn.textContent = "快速追问";
+  toggleSteerBtn.className = "cli-mini-btn session-steer-trigger";
+  toggleSteerBtn.textContent = "续聊";
 
   const fullscreenBtn = document.createElement("button");
   fullscreenBtn.type = "button";
-  fullscreenBtn.className = "reui-icon-btn";
+  fullscreenBtn.className = "reui-icon-btn session-hover-btn";
   fullscreenBtn.title = "在全屏视图打开此会话";
   fullscreenBtn.setAttribute("aria-label", "全屏打开会话");
-  setOnlyIcon(fullscreenBtn, "maximize2", 13);
+  setOnlyIcon(fullscreenBtn, "maximize2", 12);
   fullscreenBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     void openTranscriptFor(session.cliSessionId);
@@ -574,10 +575,10 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
 
   const stopBtn = document.createElement("button");
   stopBtn.type = "button";
-  stopBtn.className = "reui-icon-btn";
+  stopBtn.className = "reui-icon-btn session-hover-btn";
   stopBtn.title = "软中断";
   stopBtn.setAttribute("aria-label", "软中断会话");
-  setOnlyIcon(stopBtn, "pause", 14);
+  setOnlyIcon(stopBtn, "pause", 13);
   stopBtn.addEventListener("click", async (ev) => {
     ev.stopPropagation();
     await view.services.call(SERVICE_ID, "view.stop", { cliSessionId: session.cliSessionId, mode: "interrupt" });
@@ -585,10 +586,10 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
 
   const killBtn = document.createElement("button");
   killBtn.type = "button";
-  killBtn.className = "reui-icon-btn danger";
+  killBtn.className = "reui-icon-btn danger session-hover-btn";
   killBtn.title = "终止进程";
   killBtn.setAttribute("aria-label", "终止会话进程");
-  setOnlyIcon(killBtn, "stopCircle", 14);
+  setOnlyIcon(killBtn, "stopCircle", 13);
   killBtn.addEventListener("click", async (ev) => {
     ev.stopPropagation();
     await view.services.call(SERVICE_ID, "view.stop", { cliSessionId: session.cliSessionId, mode: "kill" });
@@ -596,11 +597,11 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
 
   const deleteBtn = document.createElement("button");
   deleteBtn.type = "button";
-  deleteBtn.className = "reui-icon-btn danger";
+  deleteBtn.className = "reui-icon-btn danger session-hover-btn";
   deleteBtn.dataset.armed = "false";
   deleteBtn.title = "删除会话";
   deleteBtn.setAttribute("aria-label", `删除会话 ${session.label ?? session.cliSessionId}`);
-  setOnlyIcon(deleteBtn, "trash2", 13);
+  setOnlyIcon(deleteBtn, "trash2", 12);
   deleteBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     const latest = sessions.find((s) => s.cliSessionId === session.cliSessionId);
@@ -609,7 +610,7 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
       armedCardDeleteId = session.cliSessionId;
       deleteBtn.dataset.armed = "true";
       deleteBtn.title = "该会话正在运行，再次点击确认终止并删除";
-      setIconAndText(deleteBtn, "trash2", "确认?", 12);
+      setIconAndText(deleteBtn, "trash2", "确认?", 11);
       armedCardDeleteTimer = window.setTimeout(() => disarmCardDelete(), 4_000);
       return;
     }
@@ -617,9 +618,8 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
     void deleteSidecarSession(session.cliSessionId, deleteBtn);
   });
 
-  actionsLeft.append(viewInlineBtn, toggleSteerBtn);
-  actionsRight.append(fullscreenBtn, stopBtn, killBtn, deleteBtn);
-  actions.append(actionsLeft, actionsRight);
+  actionsInline.append(toggleSteerBtn, fullscreenBtn, stopBtn, killBtn, deleteBtn);
+  foot.append(metaEl, actionsInline);
 
   const steerBox = document.createElement("div");
   steerBox.className = "quick-steer-box";
@@ -682,18 +682,26 @@ function createCardHandle(session: CliSessionSummary): CardHandle {
     if (!steerBox.hidden) steerInput.focus();
   });
 
-  // Clicking anywhere on card body/header opens Inline Detail right inside the sidecar
+  // Clicking anywhere on the row (or pressing Enter) opens Inline Detail right inside the sidecar
   card.addEventListener("click", () => {
     void openDetailSession(session.cliSessionId);
   });
+  card.addEventListener("keydown", (ev) => {
+    if (ev.target !== card) return;
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      void openDetailSession(session.cliSessionId);
+    }
+  });
 
-  card.append(head, activityEl, metaEl, actions, steerBox);
+  card.append(head, activityEl, foot, steerBox);
   const handle: CardHandle = {
     cliSessionId: session.cliSessionId,
     card,
     iconHost,
     titleEl,
     agentPill,
+    tagPill,
     silencePill,
     statusPill,
     activityEl,
@@ -740,7 +748,7 @@ function patchCardHandle(handle: CardHandle, session: CliSessionSummary): void {
 
   if (handle.iconHost.dataset.engine !== session.engine) {
     handle.iconHost.dataset.engine = session.engine;
-    handle.iconHost.replaceChildren(createProviderIcon(session.engine, 15));
+    handle.iconHost.replaceChildren(createProviderIcon(session.engine, 14));
   }
 
   handle.titleEl.textContent = session.label ?? session.cliSessionId;
@@ -753,6 +761,18 @@ function patchCardHandle(handle: CardHandle, session: CliSessionSummary): void {
       session.ownerSessionId ? `session: ${session.ownerSessionId}` : ""
     ].filter(Boolean).join("\n");
   }
+  const tagText = session.roomAlias
+    ? `@${session.roomAlias}`
+    : session.isolation === "worktree" || session.isWorktree
+      ? "WT"
+      : "";
+  handle.tagPill.hidden = !tagText;
+  if (tagText) {
+    handle.tagPill.textContent = tagText;
+    handle.tagPill.title = session.roomAlias
+      ? `协作房间成员: ${session.roomAlias}${session.peerTransport ? ` (${session.peerTransport})` : ""}`
+      : `独立 Git Worktree${session.managedWorktreePath ? `\n${session.managedWorktreePath}` : ""}`;
+  }
   syncCardSilence(handle, session);
 
   handle.statusPill.className = `cli-pill ${st.tone}`;
@@ -764,9 +784,9 @@ function patchCardHandle(handle: CardHandle, session: CliSessionSummary): void {
   handle.activityEl.textContent =
     session.lastError || session.lastAssistantText || session.lastActivitySummary || "等待指令…";
 
-  const metaBits = [
+  const fullMetaBits = [
     engineDisplayName(session.engine),
-    `Turn ${session.turnCount}`,
+    `T${session.turnCount}`,
     formatModelBadge(session.model, session.reasoningEffort),
     permissionModeDisplay(session.permissionMode).short,
     session.interactionMode === "plan" ? "Plan" : "",
@@ -774,9 +794,36 @@ function patchCardHandle(handle: CardHandle, session: CliSessionSummary): void {
     formatShortTime(session.updatedAt),
     formatUsageSummary(session.totalUsage, session.totalCostUsd)
   ].filter(Boolean);
-  handle.metaEl.textContent = metaBits.join(" · ");
+  const compactMetaBits = active
+    ? [
+        engineDisplayName(session.engine),
+        `T${session.turnCount}`,
+        session.queuedCount ? `队列 ${session.queuedCount}` : "",
+        session.interactionMode === "plan" ? "Plan" : "",
+        formatUsageSummary(session.totalUsage, session.totalCostUsd) || formatShortTime(session.updatedAt)
+      ].filter(Boolean)
+    : [
+        engineDisplayName(session.engine),
+        `T${session.turnCount}`,
+        formatShortTime(session.updatedAt),
+        formatUsageSummary(session.totalUsage, session.totalCostUsd)
+      ].filter(Boolean);
+  handle.metaEl.replaceChildren();
+  compactMetaBits.forEach((bit, idx) => {
+    if (idx > 0) {
+      const sep = document.createElement("span");
+      sep.className = "reui-dot-sep";
+      sep.setAttribute("aria-hidden", "true");
+      handle.metaEl.append(sep);
+    }
+    const seg = document.createElement("span");
+    seg.className = "session-meta-seg";
+    seg.textContent = bit;
+    handle.metaEl.append(seg);
+  });
+  handle.metaEl.title = fullMetaBits.join(" · ");
 
-  setIconAndText(handle.toggleSteerBtn, "cornerUpRight", active ? "追问" : "续聊", 13);
+  setIconAndText(handle.toggleSteerBtn, "cornerUpRight", active ? "追问" : "续聊", 11);
   handle.stopBtn.hidden = !active;
   handle.killBtn.hidden = !active;
   handle.deleteBtn.setAttribute("aria-label", `删除会话 ${session.label ?? session.cliSessionId}`);
@@ -808,6 +855,7 @@ function syncSessionListIncremental(): void {
 
   const list = el("session-list");
   const filtered = sessions.filter(matchesFilter);
+  list.hidden = filtered.length === 0;
   el("session-empty").hidden = filtered.length > 0;
 
   const visibleIds = new Set(filtered.map((s) => s.cliSessionId));
@@ -1223,6 +1271,9 @@ function makeDetailBlockCallbacks(cliSessionId: string, engine?: CliEngine): Blo
   return {
     ...(engine ? { engine } : {}),
     onOpenFile: (p, line) => openLocalFile(p, line),
+    onOpenPeerSession: (peerId) => {
+      void openDetailSession(peerId);
+    },
     onOpenReview: () => openReviewPanel(),
     onLoadBlockDetail: async (blockId) => {
       const res = (await view.services.call(SERVICE_ID, "view.blockDetail", {
@@ -1776,8 +1827,10 @@ async function loadInspect(refreshModels = false, silentError = false): Promise<
       defaultPermissionMode = res.effectiveSettings.defaultPermissionMode;
     }
     sessions = res.sessions ?? [];
+    if (Array.isArray(res.rooms)) peerRoomsList = res.rooms;
     renderWorkspaceContextBar(res.controlWorkspace);
     renderEngines();
+    syncSidecarRooms();
     syncStartModelPicker({ preserveCurrentSelection: Boolean(launcherTouchedEngine) });
     syncSessionListIncremental();
     setNotice("");
@@ -1820,6 +1873,10 @@ async function reconcileActiveDetail(): Promise<void> {
   if (res.sessions) {
     sessions = res.sessions;
     syncSessionListIncremental();
+  }
+  if (Array.isArray(res.rooms)) {
+    peerRoomsList = res.rooms;
+    syncSidecarRooms();
   }
 
   if (res.incremental && res.deltas) {
@@ -1881,6 +1938,23 @@ hydrateStaticChrome();
 
 el("open-transcript").addEventListener("click", () => void openTranscriptFor(detailSessionId));
 el("refresh").addEventListener("click", () => void loadInspect(true));
+
+const launcherDetails = el<HTMLDetailsElement>("launcher");
+const toggleLauncherBtn = el<HTMLButtonElement>("btn-toggle-launcher");
+const syncLauncherToggle = () => {
+  toggleLauncherBtn.setAttribute("aria-expanded", String(launcherDetails.open));
+};
+launcherDetails.addEventListener("toggle", syncLauncherToggle);
+const openLauncherPanel = (toggle = false) => {
+  launcherDetails.open = toggle ? !launcherDetails.open : true;
+  syncLauncherToggle();
+  if (launcherDetails.open) {
+    launcherDetails.scrollIntoView({ block: "nearest" });
+    el<HTMLTextAreaElement>("start-prompt").focus();
+  }
+};
+toggleLauncherBtn.addEventListener("click", () => openLauncherPanel(true));
+el("empty-new-btn").addEventListener("click", () => openLauncherPanel(false));
 
 const notifyBtn = el<HTMLButtonElement>("btn-notify");
 const syncNotifyIcon = () => {
@@ -1946,6 +2020,7 @@ el("start-submit").addEventListener("click", async () => {
       permissionMode: el<HTMLSelectElement>("start-permission").value,
       interactionMode: el<HTMLSelectElement>("start-interaction").value,
       cwd: el<HTMLInputElement>("start-cwd").value.trim() || ".",
+      isolation: el<HTMLSelectElement>("start-isolation").value || "shared",
       ...(el<HTMLInputElement>("start-label").value.trim() ? { label: el<HTMLInputElement>("start-label").value.trim() } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { reasoningEffort: effort } : {}),
@@ -2325,6 +2400,21 @@ void view.services.subscribe(SERVICE_ID, (event) => {
       }
       break;
     }
+    case "room.updated": {
+      if (Array.isArray(payload.rooms)) {
+        peerRoomsList = payload.rooms as PeerRoomSummary[];
+      } else if (payload.room && typeof payload.room === "object") {
+        const updated = payload.room as PeerRoomSummary;
+        const idx = peerRoomsList.findIndex((r) => r.roomId === updated.roomId);
+        if (idx >= 0) peerRoomsList[idx] = updated;
+        else peerRoomsList = [updated, ...peerRoomsList];
+      }
+      syncSidecarRooms();
+      if (openSidecarRoomFeedId && !el("sidecar-room-feed-modal").hidden) {
+        void refreshSidecarRoomFeed(openSidecarRoomFeedId);
+      }
+      break;
+    }
     case "session.deleted": {
       const deletedId = typeof payload.cliSessionId === "string" ? payload.cliSessionId : undefined;
       if (deletedId) {
@@ -2414,4 +2504,69 @@ window.addEventListener("beforeunload", () => {
   disposeTurnNodeMap(detailTurnNodes);
   detailCache.clear();
 });
+function syncSidecarRooms(): void {
+  const host = el("sidecar-rooms");
+  if (!host) return;
+  renderPeerRoomsStrip(
+    host,
+    peerRoomsList,
+    {
+      onSelectSession: (id) => void openDetailSession(id),
+      onPause: (roomId) => {
+        void view.services.call(SERVICE_ID, "view.room.pause", { roomId }).catch((err) => {
+          setNotice(err instanceof Error ? err.message : String(err), true);
+        });
+      },
+      onResume: (roomId) => {
+        void view.services.call(SERVICE_ID, "view.room.resume", { roomId }).catch((err) => {
+          setNotice(err instanceof Error ? err.message : String(err), true);
+        });
+      },
+      onOpenFeed: (roomId) => void refreshSidecarRoomFeed(roomId, true),
+      onClose: (roomId, stopMembers) => {
+        if (!window.confirm("确定停止该协作房间内的全部 CLI 成员并关闭房间？")) return;
+        void view.services.call(SERVICE_ID, "view.room.close", { roomId, stopMembers }).catch((err) => {
+          setNotice(err instanceof Error ? err.message : String(err), true);
+        });
+      }
+    },
+    { compact: true, ...(detailSessionId ? { activeSessionId: detailSessionId } : {}) }
+  );
+}
+
+async function refreshSidecarRoomFeed(roomId: string, openModal = false): Promise<void> {
+  try {
+    const res = (await view.services.call(SERVICE_ID, "view.room.status", { roomId, limit: 100 })) as unknown as {
+      room: PeerRoomSummary;
+      ledger: PeerMessage[];
+    };
+    openSidecarRoomFeedId = roomId;
+    const st = roomStatusDisplay(res.room.status);
+    el("sidecar-room-feed-title").textContent = `${res.room.title} · 消息流`;
+    el("sidecar-room-feed-meta").textContent = `${st.label} · Hop ${res.room.hops}/${res.room.maxHops} · mode=${res.room.mode}${res.room.statusReason ? ` · ${res.room.statusReason}` : ""}`;
+    renderPeerRoomFeed(el("sidecar-room-feed-list"), res.room, res.ledger ?? [], (sid) => {
+      el("sidecar-room-feed-modal").hidden = true;
+      void openDetailSession(sid);
+    });
+    if (openModal) el("sidecar-room-feed-modal").hidden = false;
+  } catch (err) {
+    setNotice(err instanceof Error ? err.message : String(err), true);
+  }
+}
+
+el("sidecar-room-feed-close").addEventListener("click", () => {
+  el("sidecar-room-feed-modal").hidden = true;
+  openSidecarRoomFeedId = undefined;
+});
+el("sidecar-room-feed-done").addEventListener("click", () => {
+  el("sidecar-room-feed-modal").hidden = true;
+  openSidecarRoomFeedId = undefined;
+});
+el("sidecar-room-feed-modal").addEventListener("click", (ev) => {
+  if (ev.target === el("sidecar-room-feed-modal")) {
+    el("sidecar-room-feed-modal").hidden = true;
+    openSidecarRoomFeedId = undefined;
+  }
+});
+
 void loadInspect(false);

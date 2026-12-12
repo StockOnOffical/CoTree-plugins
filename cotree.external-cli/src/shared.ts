@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "cotree.external-cli";
-export const PLUGIN_VERSION = "0.8.8";
+export const PLUGIN_VERSION = "0.10.2";
 export const SERVICE_ID = "cli-runner";
 
 export type CliEngine =
@@ -178,7 +178,9 @@ export type CliTimelineEventType =
   | "process.stderr"
   | "process.exited"
   | "process.truncated"
-  | "protocol.notice";
+  | "protocol.notice"
+  | "peer.message"
+  | "room.updated";
 
 export type CliTimelineEvent = {
   seq: number;
@@ -200,7 +202,8 @@ export type CliTranscriptBlockKind =
   | "image"
   | "intervention"
   | "stderr"
-  | "notice";
+  | "notice"
+  | "peer_message";
 
 export type CliTranscriptBlockStatus =
   | "streaming"
@@ -228,7 +231,7 @@ export type CliTranscriptTurn = {
   turnId?: string;
   clientMsgId?: string;
   providerMessageId?: string;
-  trigger: "initial" | "steer" | "resume" | "queued" | "handoff";
+  trigger: "initial" | "steer" | "resume" | "queued" | "handoff" | "peer";
   prompt: string;
   status: "running" | "needs_intervention" | "completed" | "failed" | "interrupted";
   startedAt: string;
@@ -319,6 +322,14 @@ export type CliSessionSummary = {
   forkedFromSessionId?: string;
   handoffFromEngine?: CliEngine;
   historyTruncation?: CliStorageTruncationInfo;
+  isolation?: CliWorkspaceIsolation;
+  managedWorktreePath?: string;
+  worktreeBaseCommit?: string;
+  keepWorktreeOnStop?: boolean;
+  roomId?: string;
+  roomAlias?: string;
+  roomRole?: string;
+  peerTransport?: PeerMemberTransportMode;
 };
 
 export type CliRailSessionSummary = Omit<CliSessionSummary, "lastAssistantText"> & {
@@ -398,10 +409,170 @@ export type CliPersistedSessionRecord = {
   totalCostUsd?: number;
   forkedFromSessionId?: string;
   handoffFromEngine?: CliEngine;
+  isolation?: CliWorkspaceIsolation;
+  managedWorktreePath?: string;
+  worktreeBaseCommit?: string;
+  keepWorktreeOnStop?: boolean;
+  roomId?: string;
+  roomAlias?: string;
+  roomRole?: string;
+  peerTransport?: PeerMemberTransportMode;
   turns: CliTranscriptTurn[];
   turnsColdOnDisk?: boolean;
   coldHistory?: CliSessionColdHistoryMeta;
 };
+
+export type CliWorkspaceIsolation = "shared" | "worktree";
+
+export type PeerRoomMode = "workflow" | "mesh" | "hybrid";
+export type PeerRoomPreset = "dev_review" | "dev_test_fix" | "debate";
+export type PeerRoomStatus = "active" | "paused" | "converged" | "tripped" | "closed";
+export type PeerMessageKind = "request" | "reply" | "handoff" | "review" | "done";
+export type PeerReviewVerdict = "approved" | "changes_requested";
+export type PeerTransport = "mcp" | "envelope" | "workflow" | "human";
+export type PeerMemberTransportMode = "mcp" | "envelope";
+export type PeerWorkflowTrigger = "turn_completed" | "review_changes_requested" | "review_approved";
+
+export type PeerWorkflowRule = {
+  from: string;
+  to: string;
+  on: PeerWorkflowTrigger;
+  template?: string;
+};
+
+export type PeerRoomGuards = {
+  maxHops: number;
+  maxWallTimeMs: number;
+  maxNoDiffRounds: number;
+  dedupeWindowMs: number;
+  allowConcurrentSharedWrites: boolean;
+  autoPauseOnHumanSteer: boolean;
+};
+
+export const DEFAULT_PEER_ROOM_GUARDS: PeerRoomGuards = {
+  maxHops: 8,
+  maxWallTimeMs: 1_800_000,
+  maxNoDiffRounds: 0,
+  dedupeWindowMs: 30_000,
+  allowConcurrentSharedWrites: false,
+  autoPauseOnHumanSteer: true
+};
+
+export type PeerRoomMemberSummary = {
+  cliSessionId: string;
+  alias: string;
+  engine: CliEngine;
+  role?: string;
+  canWrite: boolean;
+  transport: PeerMemberTransportMode;
+  transportReason?: string;
+  status: CliSessionStatus;
+  isolation: CliWorkspaceIsolation;
+  worktreePath?: string;
+  done?: boolean;
+  joinedAt: string;
+};
+
+export type PeerMessage = {
+  msgId: string;
+  roomId: string;
+  fromAlias: string;
+  fromSessionId?: string;
+  toAlias: string;
+  toSessionIds: string[];
+  kind: PeerMessageKind;
+  verdict?: PeerReviewVerdict;
+  transport: PeerTransport;
+  hop: number;
+  body: string;
+  replyToMsgId?: string;
+  createdAt: string;
+};
+
+export type PeerRoomSummary = {
+  roomId: string;
+  title: string;
+  mode: PeerRoomMode;
+  preset?: PeerRoomPreset;
+  status: PeerRoomStatus;
+  statusReason?: string;
+  hops: number;
+  maxHops: number;
+  noDiffRounds: number;
+  createdAt: string;
+  updatedAt: string;
+  convergedAt?: string;
+  trippedAt?: string;
+  guards: PeerRoomGuards;
+  rules: PeerWorkflowRule[];
+  members: PeerRoomMemberSummary[];
+  messageCount: number;
+  lastMessage?: PeerMessage;
+  pendingAskCount: number;
+  subscriptionId?: string;
+  waitRef?: string;
+};
+
+export type PeerPersistedRoomRecord = {
+  roomId: string;
+  title: string;
+  mode: PeerRoomMode;
+  preset?: PeerRoomPreset;
+  status: PeerRoomStatus;
+  statusReason?: string;
+  hops: number;
+  noDiffRounds: number;
+  lastGitFingerprint?: string;
+  createdAt: string;
+  updatedAt: string;
+  convergedAt?: string;
+  trippedAt?: string;
+  guards: PeerRoomGuards;
+  rules: PeerWorkflowRule[];
+  members: Array<{
+    cliSessionId: string;
+    alias: string;
+    engine: CliEngine;
+    role?: string;
+    canWrite: boolean;
+    transport: PeerMemberTransportMode;
+    transportReason?: string;
+    isolation: CliWorkspaceIsolation;
+    worktreePath?: string;
+    done?: boolean;
+    briefInjected?: boolean;
+    joinedAt: string;
+  }>;
+  ledger: PeerMessage[];
+};
+
+export function describeNativePeerMcpSupport(
+  engine: CliEngine,
+  runMode: CliRunMode = "interactive"
+): { supported: boolean; mechanism?: "claude_sdk_in_process" | "claude_mcp_config" | "codex_config_flag" | "acp_mcp_servers"; reason: string } {
+  if (engine === "claude") {
+    return runMode === "interactive"
+      ? { supported: true, mechanism: "claude_sdk_in_process", reason: "Claude Agent SDK in-process MCP server (zero sockets)." }
+      : { supported: true, mechanism: "claude_mcp_config", reason: "Claude CLI --mcp-config stdio peer shim." };
+  }
+  if (engine === "codex") {
+    return { supported: true, mechanism: "codex_config_flag", reason: "Codex CLI -c mcp_servers.cotree_peer stdio peer shim." };
+  }
+  if (
+    engine === "gemini" ||
+    engine === "opencode" ||
+    engine === "qwen" ||
+    engine === "kiro" ||
+    engine === "goose" ||
+    engine === "acp"
+  ) {
+    return { supported: true, mechanism: "acp_mcp_servers", reason: "ACP session/new mcpServers stdio peer shim." };
+  }
+  return {
+    supported: false,
+    reason: "Antigravity CLI (agy) does not expose a per-session --mcp-config flag without mutating global user config; using universal envelope transport."
+  };
+}
 
 export type CliNativeSessionEntry = {
   engine: CliEngine;
