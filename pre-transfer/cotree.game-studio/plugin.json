@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中规划、实现和试玩浏览器游戏，覆盖 Phaser、Three.js、React Three Fiber、精灵素材和游戏 UI。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/app-icon.png",
+    "icon": "assets/app-icon.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -75,6 +75,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "db76f6386908e50c8312e2380390eb3a3ef10edd141a3a3fb942f88b5c48c400"
+    "digest": "8b792ffa390311dad7560abde5d2fb737a086673d2fe374dc3bf7579360c9d35"
   }
 }

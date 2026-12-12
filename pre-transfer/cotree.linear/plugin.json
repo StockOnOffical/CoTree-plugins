@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "通过 Linear 官方 MCP 完成任务分诊、Issue 维护和项目规划。",
   "presentation": {
-    "icon": "resources/source-02/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -56,6 +56,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "d5efce165ce889eb6f3ee9d811924271c3e02d6bab0a7223d733732a4ffeea98"
+    "digest": "0b409e3588929dc90f8fd48cd1b26a95932e2c76054503146f7f4f5db99ba008"
   }
 }

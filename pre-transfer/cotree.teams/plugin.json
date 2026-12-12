@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中读取 Microsoft Teams 聊天与频道、整理决策和待办，发送已授权的纯文本消息并定位频道文件。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -63,6 +63,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "ac7257e62876c7d50d60f6af5b31ac8e4f9a8c59b071b8f81ff6404bdff841ae"
+    "digest": "ad7d5f08d98f9802e495e30c80ed7753ba3ac95dd40f25edcf2deabc15ea3d5b"
   }
 }

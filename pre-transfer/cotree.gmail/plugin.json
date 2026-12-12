@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "Gmail 检索、线程读取、草稿、授权发送与标签管理，含独立 API 和本地 MIME 生成。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/gmail.png",
+    "icon": "assets/gmail.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -68,6 +68,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "dd3f41325a5f452a0db267fe88f4e6a79e76cb80bd3ec0874f11aeb16c8f3d36"
+    "digest": "a73d66c23df9533546a778e47d09122e17f9d5b58c4f96af0657f88a4787e4be"
   }
 }

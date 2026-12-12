@@ -5,7 +5,7 @@
   "version": "0.3.1",
   "description": "创建、装配、验证和评估 CoTree 原生插件，复用现有 SDK 与安装生命周期。",
   "presentation": {
-    "icon": "resources/source-02/content/assets/plugin-eval.svg",
+    "icon": "assets/plugin-eval.svg",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -45,6 +45,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "37e86d35b0ec03855700b50ca1efb17d87d0c1d398049dafd4fa750526613280"
+    "digest": "84766ceb1025f71814edaddf6fbcedbb90abc6841339c0a108caf4a7a0283dd5"
   }
 }

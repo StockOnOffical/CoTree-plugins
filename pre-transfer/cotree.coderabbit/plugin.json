@@ -5,8 +5,8 @@
   "version": "0.2.0",
   "description": "通过独立 CodeRabbit CLI 审查指定代码变更，识别未完成结果并核实、修复实际问题。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
-    "darkIcon": "resources/source-01/content/assets/logo-dark.png",
+    "icon": "assets/logo.png",
+    "darkIcon": "assets/logo-dark.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -40,6 +40,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "50236ab911ca607400b8fd6f4d50dd0aaa203aa2de05bc5d50f12a6243accb88"
+    "digest": "4a20e4c3c4422a05ad06b57d01d48cba1484e46408f58473c5dd9069171b2e27"
   }
 }

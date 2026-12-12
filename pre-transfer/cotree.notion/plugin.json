@@ -5,8 +5,8 @@
   "version": "0.2.0",
   "description": "面向 Notion 的知识整理、会议准备、研究文档和需求落地工作流。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/notion.png",
-    "darkIcon": "resources/source-01/content/assets/notion-dark.png",
+    "icon": "assets/notion.png",
+    "darkIcon": "assets/notion-dark.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -63,6 +63,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "77b56aedf65b17746e2b75981d45edfa6ff42a8dd7e16f3c12345a3e6da46dd4"
+    "digest": "fbfbd72693dd8940017a5c5bbce7358ddb4ac6405d1b0e794af51ba7b7638dfb"
   }
 }

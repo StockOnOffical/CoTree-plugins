@@ -5,8 +5,8 @@
   "version": "0.2.0",
   "description": "在 CoTree 中搜索 Jira 与 Confluence、维护事项和页面，并关联项目进度与知识文档。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
-    "darkIcon": "resources/source-01/content/assets/logo-dark.png",
+    "icon": "assets/logo.png",
+    "darkIcon": "assets/logo-dark.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -69,6 +69,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "8e6db57818cedfde17d301a1b1b2ef3e2ec92a91af6c055fe381b74113c3b69f"
+    "digest": "2148bf8a67ea3b86b8809407507744ba5b5f6b561c5322eae8b74e2577ad0f2a"
   }
 }

@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "通过独立 Boltz CLI 规划分子计算、核对成本并恢复已提交任务。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/app-icon.png",
+    "icon": "assets/app-icon.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -69,6 +69,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "09ca754dc379d4f39b8a38cb398ca6586aff6aee6123bc656ee9400a39b5b068"
+    "digest": "4d7a3d68657e6c64e9599f92dc64ac5b9fc33437df52fcd6dadd767cd386b70f"
   }
 }

@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "开发和校验 Shopify 应用与店面，按独立 CLI 身份管理店铺和 UCP 购物流程。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -81,6 +81,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "62dc80f7d0bab07c716b55752315131b95057082e702c4d5cbfbe52d70490221"
+    "digest": "59cf25a99eae8fa74fda1c49e1c6199fbcb288f1563d04ee5fce5555bd0ddfca"
   }
 }

@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中开发和调试 Expo 应用，覆盖导航、原生组件、数据、模块、构建、EAS 流水线和发布。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/expo.png",
+    "icon": "assets/expo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -99,6 +99,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "83c16b5c898760841444b58cddb0cd67dd245c891f3ffe4427b576fbf0572404"
+    "digest": "8ec1475c8784fb79c70fe800ca177700c63dfe9bd363b67895914effa3f522d4"
   }
 }

@@ -5,8 +5,8 @@
   "version": "0.2.0",
   "description": "连接 Figma 设计上下文，完成代码实现、组件映射与设计 / FigJam / Slides 创作。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo-padded.png",
-    "darkIcon": "resources/source-01/content/assets/logo-padded.png",
+    "icon": "assets/logo-padded.png",
+    "darkIcon": "assets/logo-padded.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -87,6 +87,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "c2193f8f877ce11a4a9534e5255330ee505b5c2cfdc414f3ad47490d76682ef1"
+    "digest": "7eb06cbcd45647607874adfd5cb47e9ca775fcb3f45b72c7b1d70cc7e434cd89"
   }
 }

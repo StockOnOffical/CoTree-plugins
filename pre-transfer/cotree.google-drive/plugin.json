@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "统一 Google Drive、Docs、Sheets、Slides 和评论的 CoTree 工作流，含独立 Google REST 入口。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -80,6 +80,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "42fc694c9d3b2bea61cf439a918951722b848468658aa44a7e31cc1930894642"
+    "digest": "7d2b2337ea6a57ee38b1373641d3aece8c194d88931902923e7c6a8101e576d2"
   }
 }

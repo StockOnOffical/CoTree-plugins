@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "Sentry 问题分诊、事件读取和故障关联，附独立 GET-only API 客户端。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/sentry.png",
+    "icon": "assets/sentry.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -56,6 +56,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "fbd50f2c442c3263f539491f8f040f8d9c1ef6f88d8620cf9041e4e8408a272d"
+    "digest": "9944a06c008d5b487611c603677474290356f33bb6de5e2e11f68ad33a1f6583"
   }
 }

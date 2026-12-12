@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中连接 MagicPath，搜索和复用设计组件、同步主题、编辑画布并检查构建结果。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/magicpath.png",
+    "icon": "assets/magicpath.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -63,6 +63,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "ef1311a80fa2fa8fb456ff01e7db287e13649db1726b80fc473fee7400f50f14"
+    "digest": "177eaab803079ac474c194a50276cf2ea430405ad59585f0c679cc65dcb3de1f"
   }
 }

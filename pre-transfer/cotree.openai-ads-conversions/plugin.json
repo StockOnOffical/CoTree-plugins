@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "按现行 OpenAI Ads 合同接入 Pixel 与服务端转化，保持去重、同意和核心业务失败隔离。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/icon.svg",
+    "icon": "assets/icon.svg",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -45,6 +45,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "46e02f56b2f93b996ca66bda3003cc585e9fd39088d982f87a207199bda61fc9"
+    "digest": "1ebed4d7d42f80012c5d76751747641dc5e38d7d529e8ae2eeb72647c197f593"
   }
 }

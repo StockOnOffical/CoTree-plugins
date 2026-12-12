@@ -5,12 +5,12 @@
   "version": "0.2.0",
   "description": "通过独立 Mixpanel Python / CLI 在 CoTree 中发现产品数据、分析五类指标、维护仪表盘和业务上下文。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md",
     "screenshots": [
-      "resources/source-01/content/assets/screenshot-1.png",
-      "resources/source-01/content/assets/screenshot-2.png",
-      "resources/source-01/content/assets/screenshot-3.png"
+      "assets/screenshot-1.png",
+      "assets/screenshot-2.png",
+      "assets/screenshot-3.png"
     ]
   },
   "minKernelVersion": "0.1.0",
@@ -68,6 +68,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "a03151ef68a30b986bf2f74464e07d5e347255c1ee3e9b7b29be005324cbaf28"
+    "digest": "a3072c4170b0761961494fdfc73deda525868b488ebe7e55c6c1f78e57443bfd"
   }
 }

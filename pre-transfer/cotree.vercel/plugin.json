@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "Vercel 项目开发、部署、AI 应用与运行诊断的原生工作流，复用现有 CoTree 执行能力。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -182,6 +182,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "ba94238d2953f80fd7bdfcd3de9018f363fb27020d10cb36e616c0184a42f052"
+    "digest": "b8cfc3f3ca25485c0e33600410835f40ffaa8f654364d367e7d1e717e09f088c"
   }
 }

@@ -21,12 +21,12 @@ version-controlled *sources*; installing **materializes** them into a workspace 
 global plugin registry (local runtime state, not committed).
 
 `pre-transfer/` contains deduplicated CoTree capability families with stable
-`cotree.*` identities. Upstream hosts are provenance, not separate products.
-See the [catalog and batch queue](pre-transfer/README.md): `native-adapted`
-packages contain rewritten workflows; `integration-pending` and
-`implementation-pending` still need compatibility work. Installation checks and
-real service evidence are recorded separately. These packages are not bundled or
-enabled automatically. Retained upstream examples are excluded from the host
+`cotree.*` identities (82 active `native-adapted` packages after the 2026-12-04
+pruning of 11 unused/superseded/demo packages and unreferenced upstream resource
+archives). Upstream hosts are provenance, not separate products.
+See the [catalog and batch queue](pre-transfer/README.md). Installation checks
+and real service evidence are recorded separately. These packages are not bundled
+or enabled automatically. Retained upstream examples are excluded from the host
 TypeScript build.
 
 Native analytics packages retain the original validator and offline report reader,
@@ -36,10 +36,12 @@ with audited runtime path patches and standalone Node helpers. Recheck them usin
 local synthetic-data rendering separately from account validation. Track service
 requirements in the [authentication checklist](pre-transfer/auth-followup.html).
 
-`lsp-offline/` is an offline runtime resource bundle stored here for transfer to
-Windows and Kylin V10 machines. Its downloaded binaries are ignored by Git; see
-[the offline deployment guide](lsp-offline/README.md) for checksums, architecture
-selection and setup. It is not a plugin package and has no `plugin.json`.
+Remote HTTP/SSE MCP servers declared by installed plugins automatically receive
+host-managed OAuth account bindings (`scope: "plugin"`), allowing interactive
+PKCE/DCR sign-in, token refresh, discovery probing and sign-out via the host
+`McpOAuthService` without embedding client secrets in manifests. Static
+`headersEnv` tokens and anonymous remote MCP endpoints continue to work when no
+OAuth account is signed in.
 
 ## Declarative packages and SDK extensions
 
@@ -75,47 +77,30 @@ plugins/<id>/
 
 ## Add a new OpenAI-compatible provider (roadmap P0-A)
 
-1. Copy `cotree.deepseek-provider/` to `plugins/<cotree.your-provider>/`.
-2. Edit `plugin.json`: `id`, `name`, `description`, `modelProviders.providers.<name>`
-   (`runtimeProvider: "openai-compatible"`, `defaultBaseUrl`, `defaultApiKeyEnv`) and the
-   `profiles` (model ids, baseUrl, `apiKeyEnv`).
-3. **Never embed a key** — reference `apiKeyEnv` / `defaultApiKeyEnv` only (the kernel rejects
+1. Create `plugins/<cotree.your-provider>/plugin.json` declaring `id`, `name`,
+   `description`, `modelProviders.providers.<name>` (`runtimeProvider: "openai-compatible"`,
+   `defaultBaseUrl`, `defaultApiKeyEnv`) and `profiles` (model ids, `baseUrl`, `apiKeyEnv`).
+2. **Never embed a key** — reference `apiKeyEnv` / `defaultApiKeyEnv` only (the kernel rejects
    any literal `apiKey`).
-4. Install + verify from the workspace root:
+3. Install + verify from the workspace root:
 
 ```bash
-cotree plugin install plugins/<id> --scope workspace --yes
+cotree plugin install plugins/<id> --yes
 node --import tsx scripts/verify-plugin.mts --plugin <id> --workspace .
 ```
 
-The default scope is `workspace`, which installs under
-`<workspace>/.cotree/plugins/installed`. To make a plugin available to every workspace:
-
-```bash
-cotree plugin install plugins/<id> --scope global --yes
-```
-
-Global plugins live under `$COTREE_HOME/plugins/installed` (default:
-`~/.cotree/plugins/installed`). Resolution is deterministic:
-
-1. use a matching workspace plugin;
-2. otherwise fall back to the global registry;
-3. when an exact version is requested but that version is absent from the workspace,
-   the same exact version may fall back to global.
-
-When developing inside this repository, `scripts/install-declarative-plugin.mts` remains a
-compatibility wrapper around the same installer. The Desktop import panel accepts either a
-plugin directory or a `.zip` containing `plugin.json` at its root (or inside one wrapper
-directory). Its target workspace defaults to the current workspace and may be changed to any
-known or newly selected folder. The “当前工作区 / 全局” selector controls where the package
-is installed; for a global install, the selected workspace is still used to refresh and verify
-the effective workspace-first resolution result. Governed proposal installation also accepts
-`cotree plugin install-proposal <proposal-id> --scope global --yes`.
+Plugins have one installation authority under `$COTREE_HOME/plugins/installed`
+(default: `~/.cotree/plugins/installed`); workspace-local package discovery is
+removed. When developing inside this repository, `scripts/install-declarative-plugin.mts`
+remains a compatibility wrapper around the same installer. The Desktop import panel
+accepts either a plugin directory or a `.zip` containing `plugin.json` at its root
+(or inside one wrapper directory). Governed proposal installation accepts
+`cotree plugin install-proposal <proposal-id> --yes`.
 
 Create a standalone distributable from any version-controlled plugin source with:
 
 ```bash
-pnpm package:plugin -- cotree.deepseek-provider
+pnpm package:plugin -- <plugin-id>
 ```
 
 Archives and their SHA-256 sidecars are written under `.cotree/releases/plugins/`.
@@ -142,8 +127,3 @@ only warning being `PLUGIN_SECRETS_RISK` (expected whenever a plugin declares se
 
 `mock`, `openai-compatible`, `openai-responses`, `anthropic`, `azure-openai`,
 `google-gemini`, `aws-bedrock`, `anthropic-vertex`.
-
-## Reference example
-
-`cotree.deepseek-provider/` — DeepSeek (V3 `chat` + R1 `reasoner`) via `openai-compatible`,
-auth through `DEEPSEEK_API_KEY`.

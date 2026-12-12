@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中编辑 Canva 设计、制作品牌演示、检查与落实反馈、调整尺寸、翻译和批量生成，并导出已核验成果。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -93,6 +93,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "e5a3a655ca162eb9d57a7cb5934e64d59af186b332df0afeb1bb8d29bf99bd79"
+    "digest": "c758f4cab39324e444032015d8a8bb99b6b617d2c800869ba67798a4405f1219"
   }
 }

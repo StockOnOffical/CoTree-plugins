@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中搜索 SharePoint 站点、读取页面与文件、整理责任人与状态，并在授权范围创建或更新列表项。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -63,6 +63,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "2c6d5514e95a038d1291ced75665a4333db91515b0a55f0725554c42e45f55b3"
+    "digest": "39ec6e6b5162f6301e73318203d7c8729c9a7c658547da2b38a48f8c56545272"
   }
 }

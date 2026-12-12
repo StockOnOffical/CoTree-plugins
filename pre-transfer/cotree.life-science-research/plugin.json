@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "跨公共数据库研究基因、变异、表达、结构、化合物、试验和多组学证据。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/app-icon.png",
+    "icon": "assets/app-icon.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -93,6 +93,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "e882350656fd98ce61cce1c9c2868561fc7eec9b8d783cdc7e581c41b3add4df"
+    "digest": "b83b548ddfa0b1a196b87f482479dccb69b9804b51167ad86dfc27a4d678db46"
   }
 }

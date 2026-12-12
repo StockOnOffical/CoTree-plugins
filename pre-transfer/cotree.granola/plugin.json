@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中搜索和读取 Granola 会议笔记，汇总决策与待办，并为提案、产品需求和会前准备提取有来源的上下文。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -69,6 +69,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "b696fc00e60af33e97eceb5b318640b1682a67146db003d020750af61ebe0a56"
+    "digest": "3374ee6158c9b3926394d704c6dda97bb9114b951a47f09477d45460a5a5a8f3"
   }
 }

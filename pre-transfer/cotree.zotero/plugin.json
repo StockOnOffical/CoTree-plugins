@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中检索 Zotero Desktop 文献、导出 BibTeX 和格式化书目、准备准确引用，并读取指定附件或导入授权文献。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/icon.png",
+    "icon": "assets/icon.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -69,6 +69,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "92e82219492e632ad00e9c7e4542edc13f58d9066514e807b387f2db398e45a0"
+    "digest": "d32429fab1ed3c65ae2169dfe45d31d3830ca4ef9a7425180842ad672a78d7ee"
   }
 }

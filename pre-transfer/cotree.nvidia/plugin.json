@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "按 GPU、优化求解、Dynamo、AI-Q、Omniverse 与 Physical AI 组织 NVIDIA 原生工作流。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/nvidia.png",
+    "icon": "assets/nvidia.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -87,6 +87,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "b35554d51730da8d94048278266ee829810c708706695e4f19908f3211938f42"
+    "digest": "b97af7128f11d4042dabb8194c4e5c7e88ea09fdf79a26f4dea53f9f4591b08e"
   }
 }

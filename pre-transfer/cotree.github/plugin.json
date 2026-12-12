@@ -5,8 +5,8 @@
   "version": "0.2.0",
   "description": "通过 GitHub 官方 MCP 查询仓库、处理 Issue / PR 和检查 Actions。",
   "presentation": {
-    "icon": "resources/source-02/content/assets/github.png",
-    "darkIcon": "resources/source-02/content/assets/github-dark.png",
+    "icon": "assets/github.png",
+    "darkIcon": "assets/github-dark.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -63,6 +63,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "25996a01b15584e6e292218474142410ceb7e9003abbdf10368428c202dfdd7e"
+    "digest": "f403cc7cdc7c19a3903cf1b1c46ba78b3fcbe60453f540dd355b2170f88043e6"
   }
 }

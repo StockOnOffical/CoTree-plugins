@@ -25,6 +25,6 @@
 
 - 需要 Node.js / npm、可用 Chromium 及网络安装依赖；首次启动可能下载包。
 - 与 CoTree 原生浏览器能力有交集，按测试任务选择一个控制面，不混用页面引用。
-- cotree.browser-use 提供宿主浏览器；此插件限独立测试浏览器和可复现 E2E，不重复接管个人浏览器。
+- CoTree 内置浏览器（cotree.browser.builtin / ControlScript）负责日常宿主浏览器交互；此插件限独立无头测试浏览器和可复现 E2E，不重复接管个人浏览器。
 
 根 plugin.json 是唯一注册清单；resources/ 保留来源资源和许可；只有根清单列出的组件会加载，其他内容不会自动执行。来源及逐组件历史见 provenance/，当前适配差异见 migration.json。包完整性验证结果不等于业务任务验证。

@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "项目级 Supabase 数据库、应用集成和 PostgreSQL 性能工作流，默认只读连接。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -68,6 +68,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "5a8dd7dd7a073f02190f2a41db61375b8dc0313cfee57471322e138f36077b72"
+    "digest": "b58f4d27f7c9cafdd79dbd63d3ed2f96f5e64454367006cd0de3e8590862b1fb"
   }
 }

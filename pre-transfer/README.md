@@ -1,11 +1,11 @@
 # CoTree 插件目录与改造队列
 
-116 个本地来源归并为 **93 个 CoTree 插件**。按功能和服务组织；来源仅用于追溯。每个 cotree.* 子目录有原生 Manifest v3，可独立安装。
+已归并并精简为 **82 个 CoTree 插件**（2026-12-04 清理 11 个无用/跳过/演示/已被宿主内置替代包）。按功能和服务组织；来源仅用于追溯。每个 cotree.* 子目录有原生 Manifest v3，可独立安装。
 
-- native-adapted：92 个，运行内容已重写；实际业务证据另行记录。
-- integration-pending：1 个，保留未完整改造状态；用户跳过项不进入队列。
+- native-adapted：82 个，运行内容已重写；实际业务证据另行记录。
+- integration-pending：0 个（原跳过项 `cotree.security-review` 已移除）。
 - implementation-pending：0 个，仅有说明或参考，原功能仍缺实现。
-- 实际待改造：0 个；用户要求跳过：1 个。
+- 实际待改造：0 个。
 
 ## SDK 0.13.0 适配
 
@@ -42,7 +42,6 @@ Manifest 的 name / description 用于列表与详情，presentation 引用包�
 | [GitHub](cotree.github/README.md) | 代码托管与部署 | P0 / 3 | native-adapted | 2 | 5 / 0 / 1 |
 | [Linear](cotree.linear/README.md) | 团队协作与知识 | P0 / 3 | native-adapted | 2 | 4 / 0 / 1 |
 | [项目指令](cotree.project-instructions/README.md) | 开发与质量 | P0 / 3 | native-adapted | 2 | 4 / 0 / 0 |
-| [语言服务](cotree.language-services/README.md) | 开发与质量 | P0 / 4 | native-adapted | 12 | 3 / 0 / 0 |
 | [插件开发](cotree.plugin-development/README.md) | 开发与质量 | P0 / 4 | native-adapted | 2 | 4 / 0 / 0 |
 | [Skill 编写](cotree.skill-creator/README.md) | 开发与质量 | P0 / 4 | native-adapted | 1 | 3 / 0 / 0 |
 | [Figma](cotree.figma/README.md) | 设计与内容 | P0 / 5 | native-adapted | 1 | 9 / 0 / 1 |
@@ -72,7 +71,6 @@ Manifest 的 name / description 用于列表与详情，presentation 引用包�
 | [Cloudflare](cotree.cloudflare/README.md) | 代码托管与部署 | P0 / 13 | native-adapted | 1 | 11 / 0 / 1 |
 | [Firebase](cotree.firebase/README.md) | 代码托管与部署 | P0 / 13 | native-adapted | 1 | 10 / 0 / 1 |
 | [GitLab](cotree.gitlab/README.md) | 代码托管与部署 | P0 / 13 | native-adapted | 1 | 8 / 0 / 1 |
-| [CircleCI](cotree.circleci/README.md) | 代码托管与部署 | P0 / 14 | native-adapted | 1 | 7 / 0 / 0 |
 | [Datadog](cotree.datadog/README.md) | 代码托管与部署 | P0 / 14 | native-adapted | 1 | 7 / 0 / 1 |
 | [Terraform](cotree.terraform/README.md) | 代码托管与部署 | P0 / 14 | native-adapted | 1 | 8 / 0 / 1 |
 | [Canva](cotree.canva/README.md) | 设计与内容 | P0 / 15 | native-adapted | 1 | 10 / 0 / 1 |
@@ -95,7 +93,6 @@ Manifest 的 name / description 用于列表与详情，presentation 引用包�
 | [会话分析](cotree.session-insights/README.md) | 开发与质量 | P0 / 20 | native-adapted | 2 | 3 / 0 / 0 |
 | [Agent SDK Dev](cotree.agent-sdk-dev/README.md) | 开发与质量 | P0 / 21 | native-adapted | 1 | 4 / 2 / 0 |
 | [OpenAI Developers](cotree.openai-developers/README.md) | 研究与专业工具 | P0 / 21 | native-adapted | 1 | 8 / 0 / 0 |
-| [教学与解释](cotree.teaching/README.md) | 研究与专业工具 | P0 / 21 | native-adapted | 2 | 3 / 0 / 0 |
 | [CodeRabbit](cotree.coderabbit/README.md) | 开发与质量 | P0 / 22 | native-adapted | 1 | 3 / 0 / 0 |
 | [竞赛数学](cotree.math-olympiad/README.md) | 研究与专业工具 | P0 / 22 | native-adapted | 1 | 3 / 0 / 0 |
 | [数学证明](cotree.math-proof/README.md) | 研究与专业工具 | P0 / 22 | native-adapted | 1 | 3 / 2 / 0 |
@@ -106,26 +103,18 @@ Manifest 的 name / description 用于列表与详情，presentation 引用包�
 | [生命科学研究](cotree.life-science-research/README.md) | 研究与专业工具 | P0 / 24 | native-adapted | 1 | 12 / 0 / 0 |
 | [NGS 测序分析](cotree.ngs-analysis/README.md) | 研究与专业工具 | P0 / 24 | native-adapted | 1 | 13 / 0 / 0 |
 | [Apple 应用开发](cotree.apple-development/README.md) | 开发与质量 | P0 / 25 | native-adapted | 2 | 14 / 0 / 1 |
-| [cwc-makers](cotree.cwc-makers/README.md) | 研究与专业工具 | P0 / 25 | native-adapted | 1 | 4 / 0 / 0 |
 | [nvidia](cotree.nvidia/README.md) | 研究与专业工具 | P0 / 25 | native-adapted | 1 | 11 / 0 / 0 |
 | [code-modernization](cotree.code-modernization/README.md) | 开发与质量 | P0 / 26 | native-adapted | 1 | 6 / 0 / 0 |
-| [example-plugin](cotree.example-plugin/README.md) | 开发与质量 | P0 / 26 | native-adapted | 1 | 2 / 0 / 0 |
 | [hookify](cotree.hookify/README.md) | 开发与质量 | P0 / 26 | native-adapted | 1 | 2 / 0 / 0 |
-| [ralph-loop](cotree.ralph-loop/README.md) | 开发与质量 | P0 / 26 | native-adapted | 1 | 3 / 0 / 0 |
 | [discord](cotree.discord/README.md) | 通信与日程 | P0 / 27 | native-adapted | 1 | 4 / 0 / 0 |
-| [fakechat](cotree.fakechat/README.md) | 通信与日程 | P0 / 27 | native-adapted | 1 | 2 / 0 / 0 |
-| [imessage](cotree.imessage/README.md) | 通信与日程 | P0 / 27 | native-adapted | 1 | 3 / 0 / 0 |
 | [telegram](cotree.telegram/README.md) | 通信与日程 | P0 / 27 | native-adapted | 1 | 3 / 0 / 0 |
 | [lovable](cotree.lovable/README.md) | 设计与内容 | P0 / 28 | native-adapted | 1 | 4 / 0 / 1 |
 | [mcp-tunnels](cotree.mcp-tunnels/README.md) | 开发与质量 | P0 / 28 | native-adapted | 1 | 2 / 0 / 0 |
 | [project-artifact](cotree.project-artifact/README.md) | 设计与内容 | P0 / 28 | native-adapted | 1 | 3 / 0 / 0 |
-| [adobe](cotree.adobe/README.md) | 设计与内容 | P0 / 29 | native-adapted | 1 | 7 / 0 / 0 |
-| [chatcut](cotree.chatcut/README.md) | 设计与内容 | P0 / 29 | native-adapted | 1 | 2 / 0 / 1 |
 | [creative-production](cotree.creative-production/README.md) | 设计与内容 | P0 / 29 | native-adapted | 1 | 4 / 0 / 0 |
 | [higgsfield](cotree.higgsfield/README.md) | 设计与内容 | P0 / 29 | native-adapted | 1 | 5 / 0 / 1 |
 | [openai-ads-conversions](cotree.openai-ads-conversions/README.md) | 数据与商业 | P0 / 30 | native-adapted | 1 | 4 / 0 / 0 |
 | [public-equity-investing](cotree.public-equity-investing/README.md) | 数据与商业 | P0 / 30 | native-adapted | 1 | 15 / 0 / 0 |
-| [安全审查](cotree.security-review/README.md) | 开发与质量 | P1 | integration-pending | 3 | 2 / 4 / 0 |
 
 ## 认证跟进
 

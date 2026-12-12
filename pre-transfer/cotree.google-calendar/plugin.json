@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中查看 Google 日程、查询忙闲、准备会议并创建或调整事件，含独立 Calendar REST。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -68,6 +68,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "2d83516e6b7967bc7d8c0c7242463d3f2c0c652ddd8f0244229d71ba9ff2bdde"
+    "digest": "ab2bc4f3b68729247e196c073a01511cbc2a73ae8664265050ef798e55e8ddab"
   }
 }

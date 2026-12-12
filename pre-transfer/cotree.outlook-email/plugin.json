@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中检索和整理 Outlook 邮件、读取会话与附件，建立回复或转发草稿并按授权发送。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -57,6 +57,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "3a49cda7207e009f44f86f52139911905b7b0778c246f3447fa5151d2f08b11d"
+    "digest": "afe260ac9918dfea573bb137d813f41351a7e00d7313056c06f44feda39734d9"
   }
 }

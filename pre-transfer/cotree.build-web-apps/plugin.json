@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在真实项目中构建、接入和调试网页应用，复用已有设计及领域插件。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/app-icon.png",
+    "icon": "assets/app-icon.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -45,6 +45,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "23469e09882e67361b4955fd604928a8b32def5fd364189cc50f09e5ea5dd342"
+    "digest": "7b22788b4e8724bba06e53b44ae3e6a32e8cd7d6a1784d5fb66a08c9c48e7976"
   }
 }

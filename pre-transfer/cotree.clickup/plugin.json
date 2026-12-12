@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中查找 ClickUp 工作、管理任务与协作信息，汇总项目风险，含独立 REST 入口。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -74,6 +74,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "34bda2e2763fe654d19a91574dab004ab819a992ee7ade1882539b4115ea7033"
+    "digest": "8be6abd02d8a5a5547175246f21e288b7dc992496144e440e0f788f2c5e062a8"
   }
 }

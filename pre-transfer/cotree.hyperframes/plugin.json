@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中制作 HTML 视频，支持可定位时间线、字幕、声音、组件、网页分镜、本地预览和视频渲染。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -69,6 +69,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "6f83346f25381f1185fec286a03c8428116fe09beb5aab12f155960725021af5"
+    "digest": "0a8bc29d1670293181c5d1ab3cd4d2bf8c7a0f281c24ed200ae52fa4110fb082"
   }
 }

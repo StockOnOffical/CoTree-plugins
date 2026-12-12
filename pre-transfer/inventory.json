@@ -42,14 +42,14 @@
         "skills": 1,
         "agents": 0,
         "mcpServers": 0,
-        "files": 12,
-        "digest": "d3facc218bb17dbb3821a2788d69cc35517ceeeea4b66162a708b63e4e026043"
+        "files": 7,
+        "digest": "441bf5ed527ce0fb25787be1d3bdfc67cc476c017ac49780615a317841896f8f"
       },
       "skills": 1,
       "agents": 0,
       "mcpServers": 0,
-      "files": 12,
-      "digest": "d3facc218bb17dbb3821a2788d69cc35517ceeeea4b66162a708b63e4e026043"
+      "files": 7,
+      "digest": "441bf5ed527ce0fb25787be1d3bdfc67cc476c017ac49780615a317841896f8f"
     },
     {
       "id": "cotree.code-review",
@@ -99,14 +99,14 @@
         "skills": 2,
         "agents": 6,
         "mcpServers": 0,
-        "files": 27,
-        "digest": "65c8de738a2808a6c3194a622f7f70df041e8ebdc59ed50371d49bead5f918ef"
+        "files": 10,
+        "digest": "a665bcd97c555e049e329260890c741bee793332e7c87d770485c24b3bdab17b"
       },
       "skills": 2,
       "agents": 6,
       "mcpServers": 0,
-      "files": 27,
-      "digest": "65c8de738a2808a6c3194a622f7f70df041e8ebdc59ed50371d49bead5f918ef"
+      "files": 10,
+      "digest": "a665bcd97c555e049e329260890c741bee793332e7c87d770485c24b3bdab17b"
     },
     {
       "id": "cotree.git-workflow",
@@ -145,14 +145,14 @@
         "skills": 3,
         "agents": 0,
         "mcpServers": 0,
-        "files": 15,
-        "digest": "05997805dfe27ec676d6ff9998173c38636fe285e98e8f831ce31d72714a4d08"
+        "files": 9,
+        "digest": "df90f58ffba01f20b84712550023c27ff9ec6dac62fb35193ffae27a0735305f"
       },
       "skills": 3,
       "agents": 0,
       "mcpServers": 0,
-      "files": 15,
-      "digest": "05997805dfe27ec676d6ff9998173c38636fe285e98e8f831ce31d72714a4d08"
+      "files": 9,
+      "digest": "df90f58ffba01f20b84712550023c27ff9ec6dac62fb35193ffae27a0735305f"
     },
     {
       "id": "cotree.development-workflow",
@@ -194,14 +194,14 @@
         "skills": 10,
         "agents": 0,
         "mcpServers": 0,
-        "files": 94,
-        "digest": "0ac47af08a541321b867223ff758e3970963bd829d9cc220b54ab50b25bacfdc"
+        "files": 17,
+        "digest": "c3776bb39b4b179b07a25d1b3e5946b8a4a83bf8a40b9009f72e6d3e7778f6f0"
       },
       "skills": 10,
       "agents": 0,
       "mcpServers": 0,
-      "files": 94,
-      "digest": "0ac47af08a541321b867223ff758e3970963bd829d9cc220b54ab50b25bacfdc"
+      "files": 17,
+      "digest": "c3776bb39b4b179b07a25d1b3e5946b8a4a83bf8a40b9009f72e6d3e7778f6f0"
     },
     {
       "id": "cotree.context7",
@@ -239,14 +239,14 @@
         "skills": 1,
         "agents": 0,
         "mcpServers": 1,
-        "files": 8,
-        "digest": "593cbfb33247d4873e6d99589ed2ac38fe1192a24fa5c1e7dc5184eabb2cc34f"
+        "files": 6,
+        "digest": "8bb5cef28e06fcadc1b4c5e0c95212c3e73d3af0675a6ea4d62f4539575df209"
       },
       "skills": 1,
       "agents": 0,
       "mcpServers": 1,
-      "files": 8,
-      "digest": "593cbfb33247d4873e6d99589ed2ac38fe1192a24fa5c1e7dc5184eabb2cc34f"
+      "files": 6,
+      "digest": "8bb5cef28e06fcadc1b4c5e0c95212c3e73d3af0675a6ea4d62f4539575df209"
     },
     {
       "id": "cotree.playwright",
@@ -280,7 +280,7 @@
       "limitations": [
         "需要 Node.js / npm、可用 Chromium 及网络安装依赖；首次启动可能下载包。",
         "与 CoTree 原生浏览器能力有交集，按测试任务选择一个控制面，不混用页面引用。",
-        "cotree.browser-use 提供宿主浏览器；此插件限独立测试浏览器和可复现 E2E，不重复接管个人浏览器。"
+        "CoTree 内置浏览器（cotree.browser.builtin / ControlScript）负责日常宿主浏览器交互；此插件限独立无头测试浏览器和可复现 E2E，不重复接管个人浏览器。"
       ],
       "deduplicated": [],
       "verification": {
@@ -288,14 +288,14 @@
         "skills": 1,
         "agents": 0,
         "mcpServers": 1,
-        "files": 7,
-        "digest": "f231fccffb4ba5b50b9b871d036b900047279da94772666675df64f170451e50"
+        "files": 6,
+        "digest": "686f95e2cddcc4654d68c94fe8fbf39ef12bf71b2a7552c295ed88767c55e57e"
       },
       "skills": 1,
       "agents": 0,
       "mcpServers": 1,
-      "files": 7,
-      "digest": "f231fccffb4ba5b50b9b871d036b900047279da94772666675df64f170451e50"
+      "files": 6,
+      "digest": "686f95e2cddcc4654d68c94fe8fbf39ef12bf71b2a7552c295ed88767c55e57e"
     },
     {
       "id": "cotree.github",
@@ -334,14 +334,14 @@
         "skills": 5,
         "agents": 0,
         "mcpServers": 1,
-        "files": 17,
-        "digest": "25996a01b15584e6e292218474142410ceb7e9003abbdf10368428c202dfdd7e"
+        "files": 14,
+        "digest": "f403cc7cdc7c19a3903cf1b1c46ba78b3fcbe60453f540dd355b2170f88043e6"
       },
       "skills": 5,
       "agents": 0,
       "mcpServers": 1,
-      "files": 17,
-      "digest": "25996a01b15584e6e292218474142410ceb7e9003abbdf10368428c202dfdd7e"
+      "files": 14,
+      "digest": "f403cc7cdc7c19a3903cf1b1c46ba78b3fcbe60453f540dd355b2170f88043e6"
     },
     {
       "id": "cotree.linear",
@@ -380,14 +380,14 @@
         "skills": 4,
         "agents": 0,
         "mcpServers": 1,
-        "files": 17,
-        "digest": "d5efce165ce889eb6f3ee9d811924271c3e02d6bab0a7223d733732a4ffeea98"
+        "files": 12,
+        "digest": "0b409e3588929dc90f8fd48cd1b26a95932e2c76054503146f7f4f5db99ba008"
       },
       "skills": 4,
       "agents": 0,
       "mcpServers": 1,
-      "files": 17,
-      "digest": "d5efce165ce889eb6f3ee9d811924271c3e02d6bab0a7223d733732a4ffeea98"
+      "files": 12,
+      "digest": "0b409e3588929dc90f8fd48cd1b26a95932e2c76054503146f7f4f5db99ba008"
     },
     {
       "id": "cotree.project-instructions",
@@ -420,64 +420,14 @@
         "skills": 4,
         "agents": 0,
         "mcpServers": 0,
-        "files": 33,
-        "digest": "322cb913baa1653b6cdb549f8a5031d89e73a15a0000b3a53f3c905c6cd0ed0a"
+        "files": 13,
+        "digest": "28c61edf1a4591f2a6491d28b2e5761e3a17a38d0271b2abedabdd95b5855c49"
       },
       "skills": 4,
       "agents": 0,
       "mcpServers": 0,
-      "files": 33,
-      "digest": "322cb913baa1653b6cdb549f8a5031d89e73a15a0000b3a53f3c905c6cd0ed0a"
-    },
-    {
-      "id": "cotree.language-services",
-      "slug": "language-services",
-      "name": "语言服务",
-      "category": "开发与质量",
-      "priority": 0,
-      "batch": 4,
-      "sourceIds": [
-        "import.claude.clangd-lsp",
-        "import.claude.csharp-lsp",
-        "import.claude.gopls-lsp",
-        "import.claude.jdtls-lsp",
-        "import.claude.kotlin-lsp",
-        "import.claude.lua-lsp",
-        "import.claude.php-lsp",
-        "import.claude.pyright-lsp",
-        "import.claude.ruby-lsp",
-        "import.claude.rust-analyzer-lsp",
-        "import.claude.swift-lsp",
-        "import.claude.typescript-lsp"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 12,
-      "changes": [
-        "十二个来源语言插件合为一个原生 LSP 工作流，提供逐语言配置片段与实际查询方法。",
-        "补齐 C/C++、C#、Kotlin、Lua、PHP、Ruby、Rust、Swift 的宿主语言键、文件识别和工程根；沿用原客户端。"
-      ],
-      "limitations": [
-        "需要包含本批十二类语言合同的 CoTree 构建；旧构建仅接受 TS/JS、Python、Java、Go。",
-        "配置模板不安装服务器。新增八类需要自行准备对应语言服务器与工具链；命令来自已盘点来源版本，目标系统需独立验证。",
-        "状态、协议、真实语言语义、构建测试分别记录；Windows / Linux / macOS 的语言服务器与构建依赖不能互相替代验收。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.language-services",
-        "skills": 3,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 72,
-        "digest": "9ed83fef0c4f30c06cb38e3fb80e9afb442ee1de715faae790c331dde20835d5"
-      },
-      "skills": 3,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 72,
-      "digest": "9ed83fef0c4f30c06cb38e3fb80e9afb442ee1de715faae790c331dde20835d5"
+      "files": 13,
+      "digest": "28c61edf1a4591f2a6491d28b2e5761e3a17a38d0271b2abedabdd95b5855c49"
     },
     {
       "id": "cotree.plugin-development",
@@ -512,14 +462,14 @@
         "skills": 4,
         "agents": 0,
         "mcpServers": 0,
-        "files": 143,
-        "digest": "37e86d35b0ec03855700b50ca1efb17d87d0c1d398049dafd4fa750526613280"
+        "files": 13,
+        "digest": "84766ceb1025f71814edaddf6fbcedbb90abc6841339c0a108caf4a7a0283dd5"
       },
       "skills": 4,
       "agents": 0,
       "mcpServers": 0,
-      "files": 143,
-      "digest": "37e86d35b0ec03855700b50ca1efb17d87d0c1d398049dafd4fa750526613280"
+      "files": 13,
+      "digest": "84766ceb1025f71814edaddf6fbcedbb90abc6841339c0a108caf4a7a0283dd5"
     },
     {
       "id": "cotree.skill-creator",
@@ -550,14 +500,14 @@
         "skills": 3,
         "agents": 0,
         "mcpServers": 0,
-        "files": 33,
-        "digest": "3518244b178eb42e67a9fa933d58a6dbe533696f391ce53680904b0208d4a600"
+        "files": 12,
+        "digest": "03e065fa53b14278ff9d3ce3ac603cffb054550a2da2e1c99a25894bf7b3a7db"
       },
       "skills": 3,
       "agents": 0,
       "mcpServers": 0,
-      "files": 33,
-      "digest": "3518244b178eb42e67a9fa933d58a6dbe533696f391ce53680904b0208d4a600"
+      "files": 12,
+      "digest": "03e065fa53b14278ff9d3ce3ac603cffb054550a2da2e1c99a25894bf7b3a7db"
     },
     {
       "id": "cotree.figma",
@@ -589,14 +539,14 @@
         "skills": 9,
         "agents": 0,
         "mcpServers": 1,
-        "files": 128,
-        "digest": "c2193f8f877ce11a4a9534e5255330ee505b5c2cfdc414f3ad47490d76682ef1"
+        "files": 20,
+        "digest": "7eb06cbcd45647607874adfd5cb47e9ca775fcb3f45b72c7b1d70cc7e434cd89"
       },
       "skills": 9,
       "agents": 0,
       "mcpServers": 1,
-      "files": 128,
-      "digest": "c2193f8f877ce11a4a9534e5255330ee505b5c2cfdc414f3ad47490d76682ef1"
+      "files": 20,
+      "digest": "7eb06cbcd45647607874adfd5cb47e9ca775fcb3f45b72c7b1d70cc7e434cd89"
     },
     {
       "id": "cotree.notion",
@@ -628,14 +578,14 @@
         "skills": 5,
         "agents": 0,
         "mcpServers": 1,
-        "files": 100,
-        "digest": "77b56aedf65b17746e2b75981d45edfa6ff42a8dd7e16f3c12345a3e6da46dd4"
+        "files": 17,
+        "digest": "fbfbd72693dd8940017a5c5bbce7358ddb4ac6405d1b0e794af51ba7b7638dfb"
       },
       "skills": 5,
       "agents": 0,
       "mcpServers": 1,
-      "files": 100,
-      "digest": "77b56aedf65b17746e2b75981d45edfa6ff42a8dd7e16f3c12345a3e6da46dd4"
+      "files": 17,
+      "digest": "fbfbd72693dd8940017a5c5bbce7358ddb4ac6405d1b0e794af51ba7b7638dfb"
     },
     {
       "id": "cotree.supabase",
@@ -668,14 +618,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 60,
-        "digest": "5a8dd7dd7a073f02190f2a41db61375b8dc0313cfee57471322e138f36077b72"
+        "files": 16,
+        "digest": "b58f4d27f7c9cafdd79dbd63d3ed2f96f5e64454367006cd0de3e8590862b1fb"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 60,
-      "digest": "5a8dd7dd7a073f02190f2a41db61375b8dc0313cfee57471322e138f36077b72"
+      "files": 16,
+      "digest": "b58f4d27f7c9cafdd79dbd63d3ed2f96f5e64454367006cd0de3e8590862b1fb"
     },
     {
       "id": "cotree.sentry",
@@ -707,14 +657,14 @@
         "skills": 4,
         "agents": 0,
         "mcpServers": 1,
-        "files": 20,
-        "digest": "fbd50f2c442c3263f539491f8f040f8d9c1ef6f88d8620cf9041e4e8408a272d"
+        "files": 13,
+        "digest": "9944a06c008d5b487611c603677474290356f33bb6de5e2e11f68ad33a1f6583"
       },
       "skills": 4,
       "agents": 0,
       "mcpServers": 1,
-      "files": 20,
-      "digest": "fbd50f2c442c3263f539491f8f040f8d9c1ef6f88d8620cf9041e4e8408a272d"
+      "files": 13,
+      "digest": "9944a06c008d5b487611c603677474290356f33bb6de5e2e11f68ad33a1f6583"
     },
     {
       "id": "cotree.slack",
@@ -747,14 +697,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 20,
-        "digest": "4d99bc2a6aac3f77ea2c545004524b1d53283d316b2d45191b57105e2c4c8bb5"
+        "files": 15,
+        "digest": "41efa4c7daaab621edfacc2b7e6bb6d38bc0467af5665b5ec1dd55c0db6249e4"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 20,
-      "digest": "4d99bc2a6aac3f77ea2c545004524b1d53283d316b2d45191b57105e2c4c8bb5"
+      "files": 15,
+      "digest": "41efa4c7daaab621edfacc2b7e6bb6d38bc0467af5665b5ec1dd55c0db6249e4"
     },
     {
       "id": "cotree.vercel",
@@ -787,14 +737,14 @@
         "skills": 25,
         "agents": 0,
         "mcpServers": 1,
-        "files": 303,
-        "digest": "ba94238d2953f80fd7bdfcd3de9018f363fb27020d10cb36e616c0184a42f052"
+        "files": 48,
+        "digest": "b8cfc3f3ca25485c0e33600410835f40ffaa8f654364d367e7d1e717e09f088c"
       },
       "skills": 25,
       "agents": 0,
       "mcpServers": 1,
-      "files": 303,
-      "digest": "ba94238d2953f80fd7bdfcd3de9018f363fb27020d10cb36e616c0184a42f052"
+      "files": 48,
+      "digest": "b8cfc3f3ca25485c0e33600410835f40ffaa8f654364d367e7d1e717e09f088c"
     },
     {
       "id": "cotree.gmail",
@@ -826,14 +776,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 19,
-        "digest": "dd3f41325a5f452a0db267fe88f4e6a79e76cb80bd3ec0874f11aeb16c8f3d36"
+        "files": 17,
+        "digest": "a73d66c23df9533546a778e47d09122e17f9d5b58c4f96af0657f88a4787e4be"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 19,
-      "digest": "dd3f41325a5f452a0db267fe88f4e6a79e76cb80bd3ec0874f11aeb16c8f3d36"
+      "files": 17,
+      "digest": "a73d66c23df9533546a778e47d09122e17f9d5b58c4f96af0657f88a4787e4be"
     },
     {
       "id": "cotree.google-drive",
@@ -867,14 +817,14 @@
         "skills": 8,
         "agents": 0,
         "mcpServers": 1,
-        "files": 101,
-        "digest": "42fc694c9d3b2bea61cf439a918951722b848468658aa44a7e31cc1930894642"
+        "files": 20,
+        "digest": "7d2b2337ea6a57ee38b1373641d3aece8c194d88931902923e7c6a8101e576d2"
       },
       "skills": 8,
       "agents": 0,
       "mcpServers": 1,
-      "files": 101,
-      "digest": "42fc694c9d3b2bea61cf439a918951722b848468658aa44a7e31cc1930894642"
+      "files": 20,
+      "digest": "7d2b2337ea6a57ee38b1373641d3aece8c194d88931902923e7c6a8101e576d2"
     },
     {
       "id": "cotree.stripe",
@@ -907,14 +857,14 @@
         "skills": 10,
         "agents": 0,
         "mcpServers": 1,
-        "files": 51,
-        "digest": "6be0f2506f9de9bde871832e51360fda09dc04a9def651c38418ecdad456869e"
+        "files": 20,
+        "digest": "f68bc8787944b60cb53277498024a2a2eda784a7a2cc4f0878b596adbfbbb410"
       },
       "skills": 10,
       "agents": 0,
       "mcpServers": 1,
-      "files": 51,
-      "digest": "6be0f2506f9de9bde871832e51360fda09dc04a9def651c38418ecdad456869e"
+      "files": 20,
+      "digest": "f68bc8787944b60cb53277498024a2a2eda784a7a2cc4f0878b596adbfbbb410"
     },
     {
       "id": "cotree.build-web-apps",
@@ -976,14 +926,14 @@
         "skills": 4,
         "agents": 0,
         "mcpServers": 0,
-        "files": 149,
-        "digest": "23469e09882e67361b4955fd604928a8b32def5fd364189cc50f09e5ea5dd342"
+        "files": 13,
+        "digest": "7b22788b4e8724bba06e53b44ae3e6a32e8cd7d6a1784d5fb66a08c9c48e7976"
       },
       "skills": 4,
       "agents": 0,
       "mcpServers": 0,
-      "files": 149,
-      "digest": "23469e09882e67361b4955fd604928a8b32def5fd364189cc50f09e5ea5dd342"
+      "files": 13,
+      "digest": "7b22788b4e8724bba06e53b44ae3e6a32e8cd7d6a1784d5fb66a08c9c48e7976"
     },
     {
       "id": "cotree.mcp-server-dev",
@@ -1017,14 +967,14 @@
         "skills": 5,
         "agents": 0,
         "mcpServers": 0,
-        "files": 39,
-        "digest": "276ce99d01a113ad9f3806559b4cce95e4e3488d3da66e13fd1993c3c35bb83f"
+        "files": 17,
+        "digest": "55bce808f213fefc1c98a4e59e136a5712ade75d79cf6befe4034ac78b08e700"
       },
       "skills": 5,
       "agents": 0,
       "mcpServers": 0,
-      "files": 39,
-      "digest": "276ce99d01a113ad9f3806559b4cce95e4e3488d3da66e13fd1993c3c35bb83f"
+      "files": 17,
+      "digest": "55bce808f213fefc1c98a4e59e136a5712ade75d79cf6befe4034ac78b08e700"
     },
     {
       "id": "cotree.product-design",
@@ -1220,14 +1170,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 18,
-        "digest": "7ba2c8d931c4eb740b73086848d378644c9ea66daa2f307842862933b83a923f"
+        "files": 15,
+        "digest": "b8f19acd1896166d57d0103f3ffb5988b6fd2ce42edf19b926ffd766878c0d41"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 18,
-      "digest": "7ba2c8d931c4eb740b73086848d378644c9ea66daa2f307842862933b83a923f"
+      "files": 15,
+      "digest": "b8f19acd1896166d57d0103f3ffb5988b6fd2ce42edf19b926ffd766878c0d41"
     },
     {
       "id": "cotree.atlassian-rovo",
@@ -1260,14 +1210,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 17,
-        "digest": "8e6db57818cedfde17d301a1b1b2ef3e2ec92a91af6c055fe381b74113c3b69f"
+        "files": 15,
+        "digest": "2148bf8a67ea3b86b8809407507744ba5b5f6b561c5322eae8b74e2577ad0f2a"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 17,
-      "digest": "8e6db57818cedfde17d301a1b1b2ef3e2ec92a91af6c055fe381b74113c3b69f"
+      "files": 15,
+      "digest": "2148bf8a67ea3b86b8809407507744ba5b5f6b561c5322eae8b74e2577ad0f2a"
     },
     {
       "id": "cotree.clickup",
@@ -1301,14 +1251,14 @@
         "skills": 7,
         "agents": 0,
         "mcpServers": 1,
-        "files": 18,
-        "digest": "34bda2e2763fe654d19a91574dab004ab819a992ee7ade1882539b4115ea7033"
+        "files": 17,
+        "digest": "8be6abd02d8a5a5547175246f21e288b7dc992496144e440e0f788f2c5e062a8"
       },
       "skills": 7,
       "agents": 0,
       "mcpServers": 1,
-      "files": 18,
-      "digest": "34bda2e2763fe654d19a91574dab004ab819a992ee7ade1882539b4115ea7033"
+      "files": 17,
+      "digest": "8be6abd02d8a5a5547175246f21e288b7dc992496144e440e0f788f2c5e062a8"
     },
     {
       "id": "cotree.google-calendar",
@@ -1340,14 +1290,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 18,
-        "digest": "2d83516e6b7967bc7d8c0c7242463d3f2c0c652ddd8f0244229d71ba9ff2bdde"
+        "files": 16,
+        "digest": "ab2bc4f3b68729247e196c073a01511cbc2a73ae8664265050ef798e55e8ddab"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 18,
-      "digest": "2d83516e6b7967bc7d8c0c7242463d3f2c0c652ddd8f0244229d71ba9ff2bdde"
+      "files": 16,
+      "digest": "ab2bc4f3b68729247e196c073a01511cbc2a73ae8664265050ef798e55e8ddab"
     },
     {
       "id": "cotree.outlook-calendar",
@@ -1381,13 +1331,13 @@
         "agents": 0,
         "mcpServers": 0,
         "files": 17,
-        "digest": "89abf5e62f48d8652d0aad13fde2bb447c2e0808cd51d3d1305e8d344296df8b"
+        "digest": "3d959a27d9dfbdaebe02d3ab249ea8eb4d9ce5f89d3577fc3bffe4e186d19569"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 0,
       "files": 17,
-      "digest": "89abf5e62f48d8652d0aad13fde2bb447c2e0808cd51d3d1305e8d344296df8b"
+      "digest": "3d959a27d9dfbdaebe02d3ab249ea8eb4d9ce5f89d3577fc3bffe4e186d19569"
     },
     {
       "id": "cotree.outlook-email",
@@ -1421,13 +1371,13 @@
         "agents": 0,
         "mcpServers": 0,
         "files": 17,
-        "digest": "3a49cda7207e009f44f86f52139911905b7b0778c246f3447fa5151d2f08b11d"
+        "digest": "afe260ac9918dfea573bb137d813f41351a7e00d7313056c06f44feda39734d9"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 0,
       "files": 17,
-      "digest": "3a49cda7207e009f44f86f52139911905b7b0778c246f3447fa5151d2f08b11d"
+      "digest": "afe260ac9918dfea573bb137d813f41351a7e00d7313056c06f44feda39734d9"
     },
     {
       "id": "cotree.airtable",
@@ -1538,13 +1488,13 @@
         "agents": 0,
         "mcpServers": 1,
         "files": 17,
-        "digest": "570666ec243e31b48568270f132166d663e14ffb0de7c52fb0ebeebc03cf0961"
+        "digest": "a1bbddd321dbd90339db6741f738b5db54ce551d94461dc8b55136d49b76602c"
       },
       "skills": 8,
       "agents": 0,
       "mcpServers": 1,
       "files": 17,
-      "digest": "570666ec243e31b48568270f132166d663e14ffb0de7c52fb0ebeebc03cf0961"
+      "digest": "a1bbddd321dbd90339db6741f738b5db54ce551d94461dc8b55136d49b76602c"
     },
     {
       "id": "cotree.cloudflare",
@@ -1577,13 +1527,13 @@
         "agents": 0,
         "mcpServers": 1,
         "files": 383,
-        "digest": "77338f034dc73e45c5f042f713df343a123ded9485e1804a4bdfff33060b9f4e"
+        "digest": "a1d688fdebb91556bd4f23402a4877e04acd2583f2d1a50c9d702ee7a2abe9d5"
       },
       "skills": 11,
       "agents": 0,
       "mcpServers": 1,
       "files": 383,
-      "digest": "77338f034dc73e45c5f042f713df343a123ded9485e1804a4bdfff33060b9f4e"
+      "digest": "a1d688fdebb91556bd4f23402a4877e04acd2583f2d1a50c9d702ee7a2abe9d5"
     },
     {
       "id": "cotree.firebase",
@@ -1663,45 +1613,6 @@
       "mcpServers": 1,
       "files": 17,
       "digest": "0c9b31b38d7514daa2affae11faee49621ca765dd40455a66f494f6c0c2af284"
-    },
-    {
-      "id": "cotree.circleci",
-      "slug": "circleci",
-      "name": "CircleCI",
-      "category": "代码托管与部署",
-      "priority": 0,
-      "batch": 14,
-      "sourceIds": [
-        "import.codex.circleci"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 1,
-      "changes": [
-        "四个来源 Skill 整理为七个原生工作流，完整保留七份专项参考，不重复注册归档指令。",
-        "复用 CoTree Shell / 浏览器；按实际 CircleCI CLI 版本发现命令，Chunk 是独立可选服务。"
-      ],
-      "limitations": [
-        "已完成 CoTree 原生入口与集成改造；真实账户读写、权限、过期恢复和业务结果仍待验收。Skill 加载不证明线上任务成功。",
-        "需要独立安装 CircleCI CLI；远程流水线需要个人身份和项目权限，配置 validate / process 也可能访问服务。",
-        "Chunk 的登录、平台支持、组织准入和云任务结果待验收；归档安装示例不保证适用于当前 Windows。本包没有新增 CircleCI MCP。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.circleci",
-        "skills": 7,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 32,
-        "digest": "a9b0ce1d6c4a4f1d30dfe75e383924dee66225c46ef3c804e4f01f8b3b1e0b23"
-      },
-      "skills": 7,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 32,
-      "digest": "a9b0ce1d6c4a4f1d30dfe75e383924dee66225c46ef3c804e4f01f8b3b1e0b23"
     },
     {
       "id": "cotree.datadog",
@@ -1811,14 +1722,14 @@
         "skills": 10,
         "agents": 0,
         "mcpServers": 1,
-        "files": 29,
-        "digest": "e5a3a655ca162eb9d57a7cb5934e64d59af186b332df0afeb1bb8d29bf99bd79"
+        "files": 20,
+        "digest": "c758f4cab39324e444032015d8a8bb99b6b617d2c800869ba67798a4405f1219"
       },
       "skills": 10,
       "agents": 0,
       "mcpServers": 1,
-      "files": 29,
-      "digest": "e5a3a655ca162eb9d57a7cb5934e64d59af186b332df0afeb1bb8d29bf99bd79"
+      "files": 20,
+      "digest": "c758f4cab39324e444032015d8a8bb99b6b617d2c800869ba67798a4405f1219"
     },
     {
       "id": "cotree.sharepoint",
@@ -1851,13 +1762,13 @@
         "agents": 0,
         "mcpServers": 0,
         "files": 18,
-        "digest": "2c6d5514e95a038d1291ced75665a4333db91515b0a55f0725554c42e45f55b3"
+        "digest": "39ec6e6b5162f6301e73318203d7c8729c9a7c658547da2b38a48f8c56545272"
       },
       "skills": 7,
       "agents": 0,
       "mcpServers": 0,
       "files": 18,
-      "digest": "2c6d5514e95a038d1291ced75665a4333db91515b0a55f0725554c42e45f55b3"
+      "digest": "39ec6e6b5162f6301e73318203d7c8729c9a7c658547da2b38a48f8c56545272"
     },
     {
       "id": "cotree.teams",
@@ -1890,13 +1801,13 @@
         "agents": 0,
         "mcpServers": 0,
         "files": 17,
-        "digest": "ac7257e62876c7d50d60f6af5b31ac8e4f9a8c59b071b8f81ff6404bdff841ae"
+        "digest": "ad7d5f08d98f9802e495e30c80ed7753ba3ac95dd40f25edcf2deabc15ea3d5b"
       },
       "skills": 7,
       "agents": 0,
       "mcpServers": 0,
       "files": 17,
-      "digest": "ac7257e62876c7d50d60f6af5b31ac8e4f9a8c59b071b8f81ff6404bdff841ae"
+      "digest": "ad7d5f08d98f9802e495e30c80ed7753ba3ac95dd40f25edcf2deabc15ea3d5b"
     },
     {
       "id": "cotree.consensus",
@@ -1967,14 +1878,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 14,
-        "digest": "b696fc00e60af33e97eceb5b318640b1682a67146db003d020750af61ebe0a56"
+        "files": 13,
+        "digest": "3374ee6158c9b3926394d704c6dda97bb9114b951a47f09477d45460a5a5a8f3"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 14,
-      "digest": "b696fc00e60af33e97eceb5b318640b1682a67146db003d020750af61ebe0a56"
+      "files": 13,
+      "digest": "3374ee6158c9b3926394d704c6dda97bb9114b951a47f09477d45460a5a5a8f3"
     },
     {
       "id": "cotree.zotero",
@@ -2007,14 +1918,14 @@
         "skills": 8,
         "agents": 0,
         "mcpServers": 0,
-        "files": 24,
-        "digest": "92e82219492e632ad00e9c7e4542edc13f58d9066514e807b387f2db398e45a0"
+        "files": 19,
+        "digest": "d32429fab1ed3c65ae2169dfe45d31d3830ca4ef9a7425180842ad672a78d7ee"
       },
       "skills": 8,
       "agents": 0,
       "mcpServers": 0,
-      "files": 24,
-      "digest": "92e82219492e632ad00e9c7e4542edc13f58d9066514e807b387f2db398e45a0"
+      "files": 19,
+      "digest": "d32429fab1ed3c65ae2169dfe45d31d3830ca4ef9a7425180842ad672a78d7ee"
     },
     {
       "id": "cotree.expo",
@@ -2047,14 +1958,14 @@
         "skills": 13,
         "agents": 0,
         "mcpServers": 0,
-        "files": 89,
-        "digest": "83c16b5c898760841444b58cddb0cd67dd245c891f3ffe4427b576fbf0572404"
+        "files": 24,
+        "digest": "8ec1475c8784fb79c70fe800ca177700c63dfe9bd363b67895914effa3f522d4"
       },
       "skills": 13,
       "agents": 0,
       "mcpServers": 0,
-      "files": 89,
-      "digest": "83c16b5c898760841444b58cddb0cd67dd245c891f3ffe4427b576fbf0572404"
+      "files": 24,
+      "digest": "8ec1475c8784fb79c70fe800ca177700c63dfe9bd363b67895914effa3f522d4"
     },
     {
       "id": "cotree.laravel-boost",
@@ -2086,14 +1997,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 15,
-        "digest": "83f623b0492344774ced6e72a275c143f3f7f436007d82fd898650751f0c60b9"
+        "files": 14,
+        "digest": "8b70c49e24578e43ca240bc77f3cc679f019e99aaac02cc282e096e47df3b704"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 15,
-      "digest": "83f623b0492344774ced6e72a275c143f3f7f436007d82fd898650751f0c60b9"
+      "files": 14,
+      "digest": "8b70c49e24578e43ca240bc77f3cc679f019e99aaac02cc282e096e47df3b704"
     },
     {
       "id": "cotree.remotion",
@@ -2126,14 +2037,14 @@
         "skills": 11,
         "agents": 0,
         "mcpServers": 0,
-        "files": 279,
-        "digest": "c1d23d5495509c98326ba05f67a1fef6020d8f80fb72d72420093ffbdc41bf1a"
+        "files": 23,
+        "digest": "f6e36c54f1724ca13bf513d804da3d4e83e05796a2488b2a5003ad9118bc2a23"
       },
       "skills": 11,
       "agents": 0,
       "mcpServers": 0,
-      "files": 279,
-      "digest": "c1d23d5495509c98326ba05f67a1fef6020d8f80fb72d72420093ffbdc41bf1a"
+      "files": 23,
+      "digest": "f6e36c54f1724ca13bf513d804da3d4e83e05796a2488b2a5003ad9118bc2a23"
     },
     {
       "id": "cotree.serena",
@@ -2165,14 +2076,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 1,
-        "files": 14,
-        "digest": "b05e962965e2ef6c875a3f4c7eaad91ae0e451b2bfd52c683143d42f999828d5"
+        "files": 13,
+        "digest": "b39581ca392d51cce1e5a354c68b8c4896dcdd4aecd8c25be7708adfcc9911c3"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 1,
-      "files": 14,
-      "digest": "b05e962965e2ef6c875a3f4c7eaad91ae0e451b2bfd52c683143d42f999828d5"
+      "files": 13,
+      "digest": "b39581ca392d51cce1e5a354c68b8c4896dcdd4aecd8c25be7708adfcc9911c3"
     },
     {
       "id": "cotree.temporal",
@@ -2204,14 +2115,14 @@
         "skills": 10,
         "agents": 0,
         "mcpServers": 0,
-        "files": 177,
-        "digest": "1e25a36006d3aa44ffa0363e3660ffd9b88ffb7214d660e2add139f429dd106f"
+        "files": 19,
+        "digest": "8edf1970a8c4f5e5c6e52de355fd9b344293c0c9bb1be8d3d18df10265e09ad1"
       },
       "skills": 10,
       "agents": 0,
       "mcpServers": 0,
-      "files": 177,
-      "digest": "1e25a36006d3aa44ffa0363e3660ffd9b88ffb7214d660e2add139f429dd106f"
+      "files": 19,
+      "digest": "8edf1970a8c4f5e5c6e52de355fd9b344293c0c9bb1be8d3d18df10265e09ad1"
     },
     {
       "id": "cotree.test-android-apps",
@@ -2243,14 +2154,14 @@
         "skills": 8,
         "agents": 0,
         "mcpServers": 0,
-        "files": 30,
-        "digest": "2252fa82ca682cb3802be019258725dd116a67e447c4256cf5e54e6f455211a4"
+        "files": 18,
+        "digest": "63c5da4bc92285ca531f1c12b244003a94ef145349c1abaa63fcfeeaeabe646d"
       },
       "skills": 8,
       "agents": 0,
       "mcpServers": 0,
-      "files": 30,
-      "digest": "2252fa82ca682cb3802be019258725dd116a67e447c4256cf5e54e6f455211a4"
+      "files": 18,
+      "digest": "63c5da4bc92285ca531f1c12b244003a94ef145349c1abaa63fcfeeaeabe646d"
     },
     {
       "id": "cotree.game-studio",
@@ -2282,14 +2193,14 @@
         "skills": 9,
         "agents": 0,
         "mcpServers": 0,
-        "files": 66,
-        "digest": "db76f6386908e50c8312e2380390eb3a3ef10edd141a3a3fb942f88b5c48c400"
+        "files": 28,
+        "digest": "8b792ffa390311dad7560abde5d2fb737a086673d2fe374dc3bf7579360c9d35"
       },
       "skills": 9,
       "agents": 0,
       "mcpServers": 0,
-      "files": 66,
-      "digest": "db76f6386908e50c8312e2380390eb3a3ef10edd141a3a3fb942f88b5c48c400"
+      "files": 28,
+      "digest": "8b792ffa390311dad7560abde5d2fb737a086673d2fe374dc3bf7579360c9d35"
     },
     {
       "id": "cotree.hyperframes",
@@ -2321,14 +2232,14 @@
         "skills": 8,
         "agents": 0,
         "mcpServers": 0,
-        "files": 91,
-        "digest": "6f83346f25381f1185fec286a03c8428116fe09beb5aab12f155960725021af5"
+        "files": 24,
+        "digest": "0a8bc29d1670293181c5d1ab3cd4d2bf8c7a0f281c24ed200ae52fa4110fb082"
       },
       "skills": 8,
       "agents": 0,
       "mcpServers": 0,
-      "files": 91,
-      "digest": "6f83346f25381f1185fec286a03c8428116fe09beb5aab12f155960725021af5"
+      "files": 24,
+      "digest": "0a8bc29d1670293181c5d1ab3cd4d2bf8c7a0f281c24ed200ae52fa4110fb082"
     },
     {
       "id": "cotree.playground",
@@ -2360,14 +2271,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 0,
-        "files": 25,
-        "digest": "69214dc031f5e335114569bcee485f1a8c597cd64838dac4b687d622a2f89eaf"
+        "files": 15,
+        "digest": "6c0b95708fb32618d07ed2d7566828ca359a1254f8830d9b59e2c4b64212607c"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 0,
-      "files": 25,
-      "digest": "69214dc031f5e335114569bcee485f1a8c597cd64838dac4b687d622a2f89eaf"
+      "files": 15,
+      "digest": "6c0b95708fb32618d07ed2d7566828ca359a1254f8830d9b59e2c4b64212607c"
     },
     {
       "id": "cotree.magicpath",
@@ -2399,14 +2310,14 @@
         "skills": 7,
         "agents": 0,
         "mcpServers": 0,
-        "files": 21,
-        "digest": "ef1311a80fa2fa8fb456ff01e7db287e13649db1726b80fc473fee7400f50f14"
+        "files": 16,
+        "digest": "177eaab803079ac474c194a50276cf2ea430405ad59585f0c679cc65dcb3de1f"
       },
       "skills": 7,
       "agents": 0,
       "mcpServers": 0,
-      "files": 21,
-      "digest": "ef1311a80fa2fa8fb456ff01e7db287e13649db1726b80fc473fee7400f50f14"
+      "files": 16,
+      "digest": "177eaab803079ac474c194a50276cf2ea430405ad59585f0c679cc65dcb3de1f"
     },
     {
       "id": "cotree.mixpanel-headless",
@@ -2438,14 +2349,14 @@
         "skills": 7,
         "agents": 0,
         "mcpServers": 0,
-        "files": 35,
-        "digest": "a03151ef68a30b986bf2f74464e07d5e347255c1ee3e9b7b29be005324cbaf28"
+        "files": 20,
+        "digest": "a3072c4170b0761961494fdfc73deda525868b488ebe7e55c6c1f78e57443bfd"
       },
       "skills": 7,
       "agents": 0,
       "mcpServers": 0,
-      "files": 35,
-      "digest": "a03151ef68a30b986bf2f74464e07d5e347255c1ee3e9b7b29be005324cbaf28"
+      "files": 20,
+      "digest": "a3072c4170b0761961494fdfc73deda525868b488ebe7e55c6c1f78e57443bfd"
     },
     {
       "id": "cotree.session-insights",
@@ -2478,14 +2389,14 @@
         "skills": 3,
         "agents": 0,
         "mcpServers": 0,
-        "files": 25,
-        "digest": "139bcaf2e14b658fb1b2ae86bdf930c4409b2623606a45ea4feb602b646d7305"
+        "files": 13,
+        "digest": "1a2bea343261ca89b941fe1825c98257177b7e79ce4834aa93a2005c02e3f4e0"
       },
       "skills": 3,
       "agents": 0,
       "mcpServers": 0,
-      "files": 25,
-      "digest": "139bcaf2e14b658fb1b2ae86bdf930c4409b2623606a45ea4feb602b646d7305"
+      "files": 13,
+      "digest": "1a2bea343261ca89b941fe1825c98257177b7e79ce4834aa93a2005c02e3f4e0"
     },
     {
       "id": "cotree.agent-sdk-dev",
@@ -2517,14 +2428,14 @@
         "skills": 4,
         "agents": 2,
         "mcpServers": 0,
-        "files": 31,
-        "digest": "0892f6c86057b5e89fb10dd424efde1c29f13f6e0f63ceaecb2d8b9002ef9eb1"
+        "files": 25,
+        "digest": "91b3b61b7e4d28b36de8528764f50b408495884d511ade4a7907ee25e802f6e7"
       },
       "skills": 4,
       "agents": 2,
       "mcpServers": 0,
-      "files": 31,
-      "digest": "0892f6c86057b5e89fb10dd424efde1c29f13f6e0f63ceaecb2d8b9002ef9eb1"
+      "files": 25,
+      "digest": "91b3b61b7e4d28b36de8528764f50b408495884d511ade4a7907ee25e802f6e7"
     },
     {
       "id": "cotree.openai-developers",
@@ -2556,52 +2467,14 @@
         "skills": 8,
         "agents": 0,
         "mcpServers": 0,
-        "files": 63,
-        "digest": "8180202e725ac2127cd2f8ca62100618c1aeac3c1390bcc58dbe952c64a3f5a9"
+        "files": 37,
+        "digest": "6028b442600faf8a8d34679b958da018bb41eb2ac9507137768ad54287c123f2"
       },
       "skills": 8,
       "agents": 0,
       "mcpServers": 0,
-      "files": 63,
-      "digest": "8180202e725ac2127cd2f8ca62100618c1aeac3c1390bcc58dbe952c64a3f5a9"
-    },
-    {
-      "id": "cotree.teaching",
-      "slug": "teaching",
-      "name": "教学与解释",
-      "category": "研究与专业工具",
-      "priority": 0,
-      "batch": 21,
-      "sourceIds": [
-        "import.claude.explanatory-output-style",
-        "import.claude.learning-output-style"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 2,
-      "changes": [
-        "解释与学习两份来源合并为三个显式 Skill，不作为全局 output style 或 Hook。",
-        "保留代码上下文、取舍与用户实践，取消固定 Insight 格式和每次编辑的冗余讲解。"
-      ],
-      "limitations": [
-        "无需外部账户。原生加载 / 分派测试不证明实际教学效果、用户掌握程度或模型评价准确性。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.teaching",
-        "skills": 3,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 20,
-        "digest": "259edcc00eb34d803814b33921ec2d8635a862ada86798b360583225dff4fbd2"
-      },
-      "skills": 3,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 20,
-      "digest": "259edcc00eb34d803814b33921ec2d8635a862ada86798b360583225dff4fbd2"
+      "files": 37,
+      "digest": "6028b442600faf8a8d34679b958da018bb41eb2ac9507137768ad54287c123f2"
     },
     {
       "id": "cotree.coderabbit",
@@ -2634,14 +2507,14 @@
         "skills": 3,
         "agents": 0,
         "mcpServers": 0,
-        "files": 17,
-        "digest": "50236ab911ca607400b8fd6f4d50dd0aaa203aa2de05bc5d50f12a6243accb88"
+        "files": 13,
+        "digest": "4a20e4c3c4422a05ad06b57d01d48cba1484e46408f58473c5dd9069171b2e27"
       },
       "skills": 3,
       "agents": 0,
       "mcpServers": 0,
-      "files": 17,
-      "digest": "50236ab911ca607400b8fd6f4d50dd0aaa203aa2de05bc5d50f12a6243accb88"
+      "files": 13,
+      "digest": "4a20e4c3c4422a05ad06b57d01d48cba1484e46408f58473c5dd9069171b2e27"
     },
     {
       "id": "cotree.math-olympiad",
@@ -2674,14 +2547,14 @@
         "skills": 3,
         "agents": 0,
         "mcpServers": 0,
-        "files": 30,
-        "digest": "07da0257742e0e8f0b3ff6e39cbfebd8e8b9b092d4c6dfcc1cdcb751a5c7b8d8"
+        "files": 16,
+        "digest": "3b8b6babaec66baf78d735eafd59b0347c9f297819deeca0e3ea15d95445ffd3"
       },
       "skills": 3,
       "agents": 0,
       "mcpServers": 0,
-      "files": 30,
-      "digest": "07da0257742e0e8f0b3ff6e39cbfebd8e8b9b092d4c6dfcc1cdcb751a5c7b8d8"
+      "files": 16,
+      "digest": "3b8b6babaec66baf78d735eafd59b0347c9f297819deeca0e3ea15d95445ffd3"
     },
     {
       "id": "cotree.math-proof",
@@ -2714,14 +2587,14 @@
         "skills": 3,
         "agents": 2,
         "mcpServers": 0,
-        "files": 21,
-        "digest": "a517792b9107290e74a17fc01b2623768446ce341c9ff19b12b319ad2788c2a1"
+        "files": 11,
+        "digest": "c2f8e1e4b17c9e574b530ae4bb746e3f528df9f3fbe0d15f3e03ef4e1341772e"
       },
       "skills": 3,
       "agents": 2,
       "mcpServers": 0,
-      "files": 21,
-      "digest": "a517792b9107290e74a17fc01b2623768446ce341c9ff19b12b319ad2788c2a1"
+      "files": 11,
+      "digest": "c2f8e1e4b17c9e574b530ae4bb746e3f528df9f3fbe0d15f3e03ef4e1341772e"
     },
     {
       "id": "cotree.shopify",
@@ -2753,14 +2626,14 @@
         "skills": 7,
         "agents": 0,
         "mcpServers": 1,
-        "files": 129,
-        "digest": "62dc80f7d0bab07c716b55752315131b95057082e702c4d5cbfbe52d70490221"
+        "files": 27,
+        "digest": "59cf25a99eae8fa74fda1c49e1c6199fbcb288f1563d04ee5fce5555bd0ddfca"
       },
       "skills": 7,
       "agents": 0,
       "mcpServers": 1,
-      "files": 129,
-      "digest": "62dc80f7d0bab07c716b55752315131b95057082e702c4d5cbfbe52d70490221"
+      "files": 27,
+      "digest": "59cf25a99eae8fa74fda1c49e1c6199fbcb288f1563d04ee5fce5555bd0ddfca"
     },
     {
       "id": "cotree.twilio-developer-kit",
@@ -2793,14 +2666,14 @@
         "skills": 12,
         "agents": 0,
         "mcpServers": 0,
-        "files": 141,
-        "digest": "5e7a93b782861f96e27aaef210b38b856439f6848652082e311e8b40c08e9aa1"
+        "files": 28,
+        "digest": "06b2dd958677d965abba4a5ede91817b5e248b98f5723d657866de87bd815edf"
       },
       "skills": 12,
       "agents": 0,
       "mcpServers": 0,
-      "files": 141,
-      "digest": "5e7a93b782861f96e27aaef210b38b856439f6848652082e311e8b40c08e9aa1"
+      "files": 28,
+      "digest": "06b2dd958677d965abba4a5ede91817b5e248b98f5723d657866de87bd815edf"
     },
     {
       "id": "cotree.zoom",
@@ -2832,14 +2705,14 @@
         "skills": 12,
         "agents": 1,
         "mcpServers": 1,
-        "files": 819,
-        "digest": "59998dc953a43a65bfd124d56679bc623b55706921d348199afe1f1d66b8f16a"
+        "files": 33,
+        "digest": "b3ec48731f6aa449c8ff3ff956a151b4398cf87611294522f729357467289de4"
       },
       "skills": 12,
       "agents": 1,
       "mcpServers": 1,
-      "files": 819,
-      "digest": "59998dc953a43a65bfd124d56679bc623b55706921d348199afe1f1d66b8f16a"
+      "files": 33,
+      "digest": "b3ec48731f6aa449c8ff3ff956a151b4398cf87611294522f729357467289de4"
     },
     {
       "id": "cotree.boltz-api-cli",
@@ -2871,14 +2744,14 @@
         "skills": 8,
         "agents": 0,
         "mcpServers": 0,
-        "files": 58,
-        "digest": "09ca754dc379d4f39b8a38cb398ca6586aff6aee6123bc656ee9400a39b5b068"
+        "files": 17,
+        "digest": "4d7a3d68657e6c64e9599f92dc64ac5b9fc33437df52fcd6dadd767cd386b70f"
       },
       "skills": 8,
       "agents": 0,
       "mcpServers": 0,
-      "files": 58,
-      "digest": "09ca754dc379d4f39b8a38cb398ca6586aff6aee6123bc656ee9400a39b5b068"
+      "files": 17,
+      "digest": "4d7a3d68657e6c64e9599f92dc64ac5b9fc33437df52fcd6dadd767cd386b70f"
     },
     {
       "id": "cotree.life-science-research",
@@ -2910,14 +2783,14 @@
         "skills": 12,
         "agents": 0,
         "mcpServers": 0,
-        "files": 183,
-        "digest": "e882350656fd98ce61cce1c9c2868561fc7eec9b8d783cdc7e581c41b3add4df"
+        "files": 21,
+        "digest": "b83b548ddfa0b1a196b87f482479dccb69b9804b51167ad86dfc27a4d678db46"
       },
       "skills": 12,
       "agents": 0,
       "mcpServers": 0,
-      "files": 183,
-      "digest": "e882350656fd98ce61cce1c9c2868561fc7eec9b8d783cdc7e581c41b3add4df"
+      "files": 21,
+      "digest": "b83b548ddfa0b1a196b87f482479dccb69b9804b51167ad86dfc27a4d678db46"
     },
     {
       "id": "cotree.ngs-analysis",
@@ -2950,14 +2823,14 @@
         "skills": 13,
         "agents": 0,
         "mcpServers": 0,
-        "files": 130,
-        "digest": "8e7aa2fd6d85c00f5530fa4db999cffea7ecbaddf3b97fbead8f7839c036a181"
+        "files": 51,
+        "digest": "a0b23efbc9ae754a58550bf6550a9ef6d1a424b073c8357d6f29ad518f367c15"
       },
       "skills": 13,
       "agents": 0,
       "mcpServers": 0,
-      "files": 130,
-      "digest": "8e7aa2fd6d85c00f5530fa4db999cffea7ecbaddf3b97fbead8f7839c036a181"
+      "files": 51,
+      "digest": "a0b23efbc9ae754a58550bf6550a9ef6d1a424b073c8357d6f29ad518f367c15"
     },
     {
       "id": "cotree.apple-development",
@@ -2991,54 +2864,14 @@
         "skills": 14,
         "agents": 0,
         "mcpServers": 1,
-        "files": 138,
-        "digest": "a7c5bc44b7d0d5a9835aee1af774f4d95afc7124ccfa198017c6389d7cf9254e"
+        "files": 24,
+        "digest": "c7fa0a4cb09d3d3c4089870d0dcae9d7d869e14ddf92b68c6fcbfad070d68a36"
       },
       "skills": 14,
       "agents": 0,
       "mcpServers": 1,
-      "files": 138,
-      "digest": "a7c5bc44b7d0d5a9835aee1af774f4d95afc7124ccfa198017c6389d7cf9254e"
-    },
-    {
-      "id": "cotree.cwc-makers",
-      "slug": "cwc-makers",
-      "name": "cwc-makers",
-      "category": "研究与专业工具",
-      "priority": 0,
-      "batch": 25,
-      "sourceIds": [
-        "import.claude.cwc-makers"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 1,
-      "changes": [
-        "替换 Claude 专属命令、后台监控和默认板型，用 CoTree 工具与显式 USB 目标。",
-        "新增跨平台工程生成和设备 argv 计划，固件绑定独立 SHA256；不自动执行刷写。",
-        "原 onboarding 技术资料完整保留，明确外部 app bundle 依赖和 BLE 限制。"
-      ],
-      "limitations": [
-        "本包 USB/MicroPython 路径可独立调用，不提供 Claude Desktop Hardware Buddy BLE bridge。",
-        "源码原包不含外部固件/应用 bundle；实际使用需取得正确版本、板型与许可。",
-        "CLI/协议夹具和命令准备不证明实体串口、刷写、屏幕/按键或应用工作正常。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.cwc-makers",
-        "skills": 4,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 18,
-        "digest": "49eb8cf738ea78e0bfb9001f476ec03d58d60463ec17027b57c83bf89a1dfb64"
-      },
-      "skills": 4,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 18,
-      "digest": "49eb8cf738ea78e0bfb9001f476ec03d58d60463ec17027b57c83bf89a1dfb64"
+      "files": 24,
+      "digest": "c7fa0a4cb09d3d3c4089870d0dcae9d7d869e14ddf92b68c6fcbfad070d68a36"
     },
     {
       "id": "cotree.nvidia",
@@ -3071,14 +2904,14 @@
         "skills": 11,
         "agents": 0,
         "mcpServers": 0,
-        "files": 529,
-        "digest": "b35554d51730da8d94048278266ee829810c708706695e4f19908f3211938f42"
+        "files": 20,
+        "digest": "b97af7128f11d4042dabb8194c4e5c7e88ea09fdf79a26f4dea53f9f4591b08e"
       },
       "skills": 11,
       "agents": 0,
       "mcpServers": 0,
-      "files": 529,
-      "digest": "b35554d51730da8d94048278266ee829810c708706695e4f19908f3211938f42"
+      "files": 20,
+      "digest": "b97af7128f11d4042dabb8194c4e5c7e88ea09fdf79a26f4dea53f9f4591b08e"
     },
     {
       "id": "cotree.code-modernization",
@@ -3109,52 +2942,14 @@
         "skills": 6,
         "agents": 0,
         "mcpServers": 0,
-        "files": 120,
-        "digest": "d11a36fa9485dd923ba51464ca2504d3d719bc82b57075c1130257e5b6e304c4"
+        "files": 14,
+        "digest": "c14928f7f6b8cfffdc737586483703d5418f3494229d632e1c44bbea57971dc8"
       },
       "skills": 6,
       "agents": 0,
       "mcpServers": 0,
-      "files": 120,
-      "digest": "d11a36fa9485dd923ba51464ca2504d3d719bc82b57075c1130257e5b6e304c4"
-    },
-    {
-      "id": "cotree.example-plugin",
-      "slug": "example-plugin",
-      "name": "example-plugin",
-      "category": "开发与质量",
-      "priority": 0,
-      "batch": 26,
-      "sourceIds": [
-        "import.claude.example-plugin"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.1",
-      "sourcePackages": 1,
-      "changes": [
-        "示例命令两种来源格式去重，改为真实可运行的CoTree参数回显。",
-        "去除虚构MCP和原宿主权限声明。",
-        "对齐 SDK 0.13.0 / API 1：区分声明式 v3、普通辅助脚本与 v4 代码插件，代码模板复用官方初始化器。"
-      ],
-      "limitations": [
-        "演示包只用于教学，不包含实际第三方服务。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.example-plugin",
-        "skills": 2,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 16,
-        "digest": "167c718baee00462ab3fd3891c476c77ce94aeec5c869b099b7fbd185c3f3c8f"
-      },
-      "skills": 2,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 16,
-      "digest": "167c718baee00462ab3fd3891c476c77ce94aeec5c869b099b7fbd185c3f3c8f"
+      "files": 14,
+      "digest": "c14928f7f6b8cfffdc737586483703d5418f3494229d632e1c44bbea57971dc8"
     },
     {
       "id": "cotree.hookify",
@@ -3185,51 +2980,14 @@
         "skills": 2,
         "agents": 0,
         "mcpServers": 0,
-        "files": 35,
-        "digest": "ba4e5e5b02aaf23adbcd51b8ae33b7364b33c31d0d4786eb8db63ae6da4fe385"
+        "files": 11,
+        "digest": "567e53a778cc94d6ac8bff309aac1b939a07175872a233871c685679ece74615"
       },
       "skills": 2,
       "agents": 0,
       "mcpServers": 0,
-      "files": 35,
-      "digest": "ba4e5e5b02aaf23adbcd51b8ae33b7364b33c31d0d4786eb8db63ae6da4fe385"
-    },
-    {
-      "id": "cotree.ralph-loop",
-      "slug": "ralph-loop",
-      "name": "ralph-loop",
-      "category": "开发与质量",
-      "priority": 0,
-      "batch": 26,
-      "sourceIds": [
-        "import.claude.ralph-loop"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 1,
-      "changes": [
-        "原Stop重入循环改为CoTree主模型持续工作与原生取消恢复。",
-        "保留来源教学，移除完成口令判定和第二份循环状态。"
-      ],
-      "limitations": [
-        "工作持续性受宿主运行预算、可用工具和用户取消约束；无自动后台唤醒。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.ralph-loop",
-        "skills": 3,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 18,
-        "digest": "236a44e3f627d50b355453fb0d17abe0bb02bfc9b31dec9cdc855fe53d8ec51c"
-      },
-      "skills": 3,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 18,
-      "digest": "236a44e3f627d50b355453fb0d17abe0bb02bfc9b31dec9cdc855fe53d8ec51c"
+      "files": 11,
+      "digest": "567e53a778cc94d6ac8bff309aac1b939a07175872a233871c685679ece74615"
     },
     {
       "id": "cotree.discord",
@@ -3260,90 +3018,14 @@
         "skills": 4,
         "agents": 0,
         "mcpServers": 0,
-        "files": 22,
-        "digest": "160c435d33783618ff7448500dcb743eb3d3abe383d9cded0b49ac57055af817"
+        "files": 12,
+        "digest": "ec03cc0d883fbc42cdc65587c22ad7e5092d9b3260b6e81acdfa655aee5243b5"
       },
       "skills": 4,
       "agents": 0,
       "mcpServers": 0,
-      "files": 22,
-      "digest": "160c435d33783618ff7448500dcb743eb3d3abe383d9cded0b49ac57055af817"
-    },
-    {
-      "id": "cotree.fakechat",
-      "slug": "fakechat",
-      "name": "fakechat",
-      "category": "通信与日程",
-      "priority": 0,
-      "batch": 27,
-      "sourceIds": [
-        "import.claude.fakechat"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 1,
-      "changes": [
-        "Bun/私有Channels改为自包含Node loopback UI及显式本地消息操作。",
-        "保留回复、编辑、上传/下载和有界收件箱，令牌授权及XSS/请求来源边界可验证。"
-      ],
-      "limitations": [
-        "当前任务显式poll处理入站，不自动唤醒模型；进程结束不保留历史。",
-        "本地模拟不证明Discord/Telegram/iMessage真实服务可用。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.fakechat",
-        "skills": 2,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 16,
-        "digest": "50cff50b1a31aab41cde07f8b8b6571f778d72347bca21a70a5919c7cd5fb80a"
-      },
-      "skills": 2,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 16,
-      "digest": "50cff50b1a31aab41cde07f8b8b6571f778d72347bca21a70a5919c7cd5fb80a"
-    },
-    {
-      "id": "cotree.imessage",
-      "slug": "imessage",
-      "name": "imessage",
-      "category": "通信与日程",
-      "priority": 0,
-      "batch": 27,
-      "sourceIds": [
-        "import.claude.imessage"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 1,
-      "changes": [
-        "Bun/私有Channels改为Node只读SQLite和参数化AppleScript。",
-        "显式会话与数据库配置，保留消息/附件引用和单次发送，排除SMS身份绕过。"
-      ],
-      "limitations": [
-        "真实macOS数据库、系统权限和发送需在Mac验收，Windows无实际AppleScript执行。",
-        "原推送改为按需有界读取，无远程审批或自动唤醒；AppleScript无送达回执。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.imessage",
-        "skills": 3,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 20,
-        "digest": "86518e846ad0fd1986278ce3278a90356a00f2b64992c92cc763361f11c53f5b"
-      },
-      "skills": 3,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 20,
-      "digest": "86518e846ad0fd1986278ce3278a90356a00f2b64992c92cc763361f11c53f5b"
+      "files": 12,
+      "digest": "ec03cc0d883fbc42cdc65587c22ad7e5092d9b3260b6e81acdfa655aee5243b5"
     },
     {
       "id": "cotree.telegram",
@@ -3376,14 +3058,14 @@
         "skills": 3,
         "agents": 0,
         "mcpServers": 0,
-        "files": 21,
-        "digest": "449f5e84893a45ab1a47ea186d1184ae44f736d96a74801825b19fbe5211ba86"
+        "files": 11,
+        "digest": "0c72c08b39cbcedf5f8df9798b9b7b83d3913ced1c8972dc4922f1d9b4ed4cbd"
       },
       "skills": 3,
       "agents": 0,
       "mcpServers": 0,
-      "files": 21,
-      "digest": "449f5e84893a45ab1a47ea186d1184ae44f736d96a74801825b19fbe5211ba86"
+      "files": 11,
+      "digest": "0c72c08b39cbcedf5f8df9798b9b7b83d3913ced1c8972dc4922f1d9b4ed4cbd"
     },
     {
       "id": "cotree.lovable",
@@ -3452,14 +3134,14 @@
         "skills": 2,
         "agents": 0,
         "mcpServers": 0,
-        "files": 13,
-        "digest": "1f70d921f2d72d782fe054a0509b8cf40a46514fe0b8ab320a9f52b34628ec5b"
+        "files": 9,
+        "digest": "e07a65b7b42c56c2e14d2b06846867302b8cd00d20fa31e5b476f469b602f8a1"
       },
       "skills": 2,
       "agents": 0,
       "mcpServers": 0,
-      "files": 13,
-      "digest": "1f70d921f2d72d782fe054a0509b8cf40a46514fe0b8ab320a9f52b34628ec5b"
+      "files": 9,
+      "digest": "e07a65b7b42c56c2e14d2b06846867302b8cd00d20fa31e5b476f469b602f8a1"
     },
     {
       "id": "cotree.project-artifact",
@@ -3490,90 +3172,14 @@
         "skills": 3,
         "agents": 0,
         "mcpServers": 0,
-        "files": 17,
-        "digest": "29c2b1d108b1a87a8dd8614b1c3e78a5666e441361dbfc1abca5adb87e19a5e4"
+        "files": 11,
+        "digest": "39f16db925af6c90d96bc06cf2b583c2b7ca4ad9d723077680d47c4ac584c6f0"
       },
       "skills": 3,
       "agents": 0,
       "mcpServers": 0,
-      "files": 17,
-      "digest": "29c2b1d108b1a87a8dd8614b1c3e78a5666e441361dbfc1abca5adb87e19a5e4"
-    },
-    {
-      "id": "cotree.adobe",
-      "slug": "adobe",
-      "name": "adobe",
-      "category": "设计与内容",
-      "priority": 0,
-      "batch": 29,
-      "sourceIds": [
-        "import.codex.adobe"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 1,
-      "changes": [
-        "完整六类创作流程改成独立浏览器可执行的CoTree Skill，保留全部深层领域资料。",
-        "不虚构原Adobe创作连接器MCP，现有浏览器和实际工具发现共同承担执行。"
-      ],
-      "limitations": [
-        "Adobe登录、套餐权益、真实编辑/生成/导出未验收；网页可用功能与原专属API存在差异，按连接文档逐项核实。",
-        "批次改为明确清单逐图执行；原自动预设/深度虚化/Widget只有实际工具提供时可用。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.adobe",
-        "skills": 7,
-        "agents": 0,
-        "mcpServers": 0,
-        "files": 37,
-        "digest": "3d6b6699df1225367f13116ae32dafc24c0ed762e848a2b17c432b8dbbeb0a2d"
-      },
-      "skills": 7,
-      "agents": 0,
-      "mcpServers": 0,
-      "files": 37,
-      "digest": "3d6b6699df1225367f13116ae32dafc24c0ed762e848a2b17c432b8dbbeb0a2d"
-    },
-    {
-      "id": "cotree.chatcut",
-      "slug": "chatcut",
-      "name": "chatcut",
-      "category": "设计与内容",
-      "priority": 0,
-      "batch": 29,
-      "sourceIds": [
-        "import.codex.chatcut"
-      ],
-      "reason": "核心开发与协作能力；热度数据未知，本批按重要性和完整度推进。",
-      "popularity": [],
-      "status": "native-adapted",
-      "version": "0.2.0",
-      "sourcePackages": 1,
-      "changes": [
-        "用官方固定版本公共stdio桥替换Codex配置耦合。",
-        "保留签名应用为唯一编辑服务，独立CoTree项目核对与操作入口。"
-      ],
-      "limitations": [
-        "需实际ChatCut Desktop、用户登录及launcher，应用和真实视频编辑未验收。",
-        "Linux不支持；桥接传输夹具不代表真实工具目录或项目可用。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.chatcut",
-        "skills": 2,
-        "agents": 0,
-        "mcpServers": 1,
-        "files": 12,
-        "digest": "f947f07fce36b42281f181a928493bd67c9e2aa119fe87bafb5d4dd543ed3da8"
-      },
-      "skills": 2,
-      "agents": 0,
-      "mcpServers": 1,
-      "files": 12,
-      "digest": "f947f07fce36b42281f181a928493bd67c9e2aa119fe87bafb5d4dd543ed3da8"
+      "files": 11,
+      "digest": "39f16db925af6c90d96bc06cf2b583c2b7ca4ad9d723077680d47c4ac584c6f0"
     },
     {
       "id": "cotree.creative-production",
@@ -3604,14 +3210,14 @@
         "skills": 4,
         "agents": 0,
         "mcpServers": 0,
-        "files": 117,
-        "digest": "e92021ec3ead6b16dc0227ebd5b2fff0a25031867861b34baabc876788e836b5"
+        "files": 16,
+        "digest": "99ada17b7bd8322b076f7a85db3d4c39d08a9ad809aa74dd7f18fa94a2492dd7"
       },
       "skills": 4,
       "agents": 0,
       "mcpServers": 0,
-      "files": 117,
-      "digest": "e92021ec3ead6b16dc0227ebd5b2fff0a25031867861b34baabc876788e836b5"
+      "files": 16,
+      "digest": "99ada17b7bd8322b076f7a85db3d4c39d08a9ad809aa74dd7f18fa94a2492dd7"
     },
     {
       "id": "cotree.higgsfield",
@@ -3680,14 +3286,14 @@
         "skills": 4,
         "agents": 0,
         "mcpServers": 0,
-        "files": 23,
-        "digest": "46e02f56b2f93b996ca66bda3003cc585e9fd39088d982f87a207199bda61fc9"
+        "files": 13,
+        "digest": "1ebed4d7d42f80012c5d76751747641dc5e38d7d529e8ae2eeb72647c197f593"
       },
       "skills": 4,
       "agents": 0,
       "mcpServers": 0,
-      "files": 23,
-      "digest": "46e02f56b2f93b996ca66bda3003cc585e9fd39088d982f87a207199bda61fc9"
+      "files": 13,
+      "digest": "1ebed4d7d42f80012c5d76751747641dc5e38d7d529e8ae2eeb72647c197f593"
     },
     {
       "id": "cotree.public-equity-investing",
@@ -3727,60 +3333,9 @@
       "mcpServers": 0,
       "files": 584,
       "digest": "55dbd18b9a3ea00863ae11107779b0af85de392ec1b894292e214c13e3b750dd"
-    },
-    {
-      "id": "cotree.security-review",
-      "slug": "security-review",
-      "name": "安全审查",
-      "category": "开发与质量",
-      "priority": 1,
-      "sourceIds": [
-        "import.claude.claude-security",
-        "import.claude.security-guidance",
-        "import.codex.codex-security"
-      ],
-      "reason": "核心开发或办公能力；优先补足账户、协议和资源适配。",
-      "popularity": [],
-      "status": "integration-pending",
-      "version": "0.1.1",
-      "sourcePackages": 3,
-      "changes": [
-        "以稳定 CoTree ID 合并来源，资源分目录保留，重复服务只注册一次。",
-        "将直接加载的 Agent / Skill 提示迁至当前品牌适配层；原 resources / provenance 保持不变，资源路径显式指向保留的 content 目录。"
-      ],
-      "limitations": [
-        "本包已按功能去重并统一身份；完整运行内容仍待逐包适配，不能把来源保留或清单有效当成功能完整。",
-        "通用审查资料已迁移；专有 Workflow / Agent 选择器和权限 Hook 未注册。",
-        "Agent import.claude.claude-security.explore 保留模型引用 sonnet；需配置对应 CoTree 模型，不静默改变模型选择。",
-        "Agent import.claude.claude-security.scan-inventory 保留模型引用 sonnet；需配置对应 CoTree 模型，不静默改变模型选择。",
-        "Agent import.claude.claude-security.scan-loader 保留模型引用 sonnet；需配置对应 CoTree 模型，不静默改变模型选择。",
-        "Agent import.claude.claude-security.scan-redactor 保留模型引用 sonnet；需配置对应 CoTree 模型，不静默改变模型选择。",
-        "依赖 Claude Agent SDK、Stop / SubagentStop 和 asyncRewake。",
-        "Deep Scan 会启动 Codex app-server，不能作为 CoTree 原生扫描器运行。"
-      ],
-      "deduplicated": [],
-      "verification": {
-        "id": "cotree.security-review",
-        "skills": 2,
-        "agents": 4,
-        "mcpServers": 0,
-        "files": 197,
-        "digest": "9c4321aa9c57cd26ac1dfc43da31eb5faf607839bf90bca630c8b22d367ccac2"
-      },
-      "skills": 2,
-      "agents": 4,
-      "mcpServers": 0,
-      "files": 197,
-      "digest": "9c4321aa9c57cd26ac1dfc43da31eb5faf607839bf90bca630c8b22d367ccac2"
     }
   ],
-  "skippedFamilies": [
-    {
-      "id": "cotree.security-review",
-      "requestedOn": "2026-10-06",
-      "reason": "用户要求跳过 Codex Security 安全审查相关插件；该合并家族保留原状，不再自动安排后续改造。"
-    }
-  ],
+  "skippedFamilies": [],
   "sourceMapping": {
     "import.claude.frontend-design": "cotree.frontend-design",
     "import.claude.code-review": "cotree.code-review",

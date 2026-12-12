@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "复用 CoTree Android 设备能力完成应用流程验证、证据采集和 CPU / 帧时间 / 内存分析。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/app-icon.png",
+    "icon": "assets/app-icon.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -69,6 +69,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "2252fa82ca682cb3802be019258725dd116a67e447c4256cf5e54e6f455211a4"
+    "digest": "63c5da4bc92285ca531f1c12b244003a94ef145349c1abaa63fcfeeaeabe646d"
   }
 }

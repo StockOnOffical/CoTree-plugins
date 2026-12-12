@@ -5,14 +5,14 @@
   "version": "0.2.0",
   "description": "读取 Zoom 会议资料并开发 APIs、SDK、OAuth、事件与实时通信集成。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.jpg",
-    "darkIcon": "resources/source-01/content/assets/logo-dark.jpg",
+    "icon": "assets/logo.jpg",
+    "darkIcon": "assets/logo-dark.jpg",
     "readme": "README.md",
     "screenshots": [
-      "resources/source-01/content/assets/screenshot-1.png",
-      "resources/source-01/content/assets/screenshot-2.png",
-      "resources/source-01/content/assets/screenshot-3.png",
-      "resources/source-01/content/assets/screenshot-4.png"
+      "assets/screenshot-1.png",
+      "assets/screenshot-2.png",
+      "assets/screenshot-3.png",
+      "assets/screenshot-4.png"
     ]
   },
   "minKernelVersion": "0.1.0",
@@ -125,6 +125,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "59998dc953a43a65bfd124d56679bc623b55706921d348199afe1f1d66b8f16a"
+    "digest": "b3ec48731f6aa449c8ff3ff956a151b4398cf87611294522f729357467289de4"
   }
 }

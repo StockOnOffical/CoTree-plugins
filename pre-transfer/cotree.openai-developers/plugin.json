@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "开发 OpenAI Agents SDK 与 ChatGPT MCP Apps 应用，准备评测、提交材料并诊断 API 接入。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -69,6 +69,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "8180202e725ac2127cd2f8ca62100618c1aeac3c1390bcc58dbe952c64a3f5a9"
+    "digest": "6028b442600faf8a8d34679b958da018bb41eb2ac9507137768ad54287c123f2"
   }
 }

@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "Stripe 集成、账单、Connect、Apps、升级与账户排查的原生工作流，统一支付最佳实践。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -92,6 +92,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "6be0f2506f9de9bde871832e51360fda09dc04a9def651c38418ecdad456869e"
+    "digest": "f68bc8787944b60cb53277498024a2a2eda784a7a2cc4f0878b596adbfbbb410"
   }
 }

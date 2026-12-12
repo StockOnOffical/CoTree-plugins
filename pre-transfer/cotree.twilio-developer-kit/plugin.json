@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "开发 Twilio 消息、语音、Verify、SendGrid 和会话集成，验证回调与实际通信状态。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.svg",
+    "icon": "assets/logo.svg",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -93,6 +93,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "5e7a93b782861f96e27aaef210b38b856439f6848652082e311e8b40c08e9aa1"
+    "digest": "06b2dd958677d965abba4a5ede91817b5e248b98f5723d657866de87bd815edf"
   }
 }

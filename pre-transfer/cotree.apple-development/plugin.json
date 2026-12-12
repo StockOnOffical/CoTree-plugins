@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "统一 iOS / macOS 的 SwiftUI、构建调试、性能与分发工作流，通过独立 XcodeBuildMCP 接入。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/app-icon.png",
+    "icon": "assets/app-icon.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -123,6 +123,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "a7c5bc44b7d0d5a9835aee1af774f4d95afc7124ccfa198017c6389d7cf9254e"
+    "digest": "c7fa0a4cb09d3d3c4089870d0dcae9d7d869e14ddf92b68c6fcbfad070d68a36"
   }
 }

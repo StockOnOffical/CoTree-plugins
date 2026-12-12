@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "在 CoTree 中读取 Outlook 日程和忙闲，准备会议，安排、改期、取消或回复邀请。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -57,6 +57,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "89abf5e62f48d8652d0aad13fde2bb447c2e0808cd51d3d1305e8d344296df8b"
+    "digest": "3d959a27d9dfbdaebe02d3ab249ea8eb4d9ce5f89d3577fc3bffe4e186d19569"
   }
 }

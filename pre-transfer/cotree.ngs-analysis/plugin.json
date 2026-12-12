@@ -5,7 +5,7 @@
   "version": "0.2.1",
   "description": "规划、预检并执行可复现的测序分析，保留样本、参考、运行和科学证据。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/app-icon.png",
+    "icon": "assets/app-icon.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -99,6 +99,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "8e7aa2fd6d85c00f5530fa4db999cffea7ecbaddf3b97fbead8f7839c036a181"
+    "digest": "a0b23efbc9ae754a58550bf6550a9ef6d1a424b073c8357d6f29ad518f367c15"
   }
 }

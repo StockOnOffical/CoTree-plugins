@@ -5,7 +5,7 @@
   "version": "0.2.0",
   "description": "Slack 搜索、会话摘要、授权消息与文档 / 文件协作的原生工作流。",
   "presentation": {
-    "icon": "resources/source-01/content/assets/logo.png",
+    "icon": "assets/logo.png",
     "readme": "README.md"
   },
   "minKernelVersion": "0.1.0",
@@ -68,6 +68,6 @@
   ],
   "integrity": {
     "algorithm": "sha256",
-    "digest": "4d99bc2a6aac3f77ea2c545004524b1d53283d316b2d45191b57105e2c4c8bb5"
+    "digest": "41efa4c7daaab621edfacc2b7e6bb6d38bc0467af5665b5ec1dd55c0db6249e4"
   }
 }
