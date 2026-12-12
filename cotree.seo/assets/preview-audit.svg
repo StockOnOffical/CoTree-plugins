@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1200" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1200" height="720" fill="url(#bgGrad)"/>
+
+  <!-- Main Inline UI Block Card -->
+  <rect x="40" y="32" width="1120" height="656" rx="18" fill="#0F172A" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Card Header -->
+  <rect x="40" y="32" width="1120" height="76" rx="18" fill="#131D33"/>
+  <rect x="40" y="90" width="1120" height="18" fill="#131D33"/>
+  <line x1="40" y1="108" x2="1160" y2="108" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Plugin Brand Icon Mini -->
+  <rect x="64" y="50" width="40" height="40" rx="10" fill="#1E293B" stroke="#334155" stroke-width="1.5"/>
+  <circle cx="81" cy="67" r="9" stroke="#38BDF8" stroke-width="2.5"/>
+  <path d="M88 74L95 81" stroke="#38BDF8" stroke-width="3" stroke-linecap="round"/>
+  <path d="M76 69L79.5 65.5L82 67.5L86.5 62.5" stroke="#4ADE80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <text x="118" y="68" class="sans" fill="#F8FAFC" font-size="20" font-weight="700">Technical SEO Audit — docs.acme.example</text>
+  <text x="118" y="90" class="sans" fill="#94A3B8" font-size="13">Next.js App Router · apps/web · Static + Runtime CSR Hydration Check</text>
+
+  <!-- Header Badge -->
+  <rect x="976" y="54" width="160" height="32" rx="16" fill="#451A1E" stroke="#F87171" stroke-width="1.2"/>
+  <circle cx="996" cy="70" r="4.5" fill="#F87171"/>
+  <text x="1008" y="75" class="sans" fill="#FCA5A5" font-size="13" font-weight="600">P0 Blockers (2)</text>
+
+  <!-- Top Row: Score Gauge + 5 Metric Tiles -->
+  <!-- Score Gauge Card -->
+  <rect x="64" y="126" width="224" height="128" rx="12" fill="#131E35" stroke="#1E293B" stroke-width="1.5"/>
+  <circle cx="126" cy="190" r="40" stroke="#1E293B" stroke-width="9"/>
+  <!-- 62% arc (circumference ~251.3, 62% = 156) -->
+  <circle cx="126" cy="190" r="40" stroke="url(#ringGrad)" stroke-width="9" stroke-linecap="round" stroke-dasharray="156 252" transform="rotate(-90 126 190)"/>
+  <text x="126" y="196" text-anchor="middle" class="sans" fill="#F8FAFC" font-size="22" font-weight="800">62</text>
+  <text x="126" y="212" text-anchor="middle" class="sans" fill="#64748B" font-size="11">/ 100</text>
+  <text x="180" y="170" class="sans" fill="#CBD5E1" font-size="13" font-weight="600">Health Score</text>
+  <text x="180" y="190" class="sans" fill="#F59E0B" font-size="12" font-weight="600">Needs Fixes</text>
+  <text x="180" y="210" class="sans" fill="#64748B" font-size="11">11 total findings</text>
+
+  <!-- Metric 1: P0 -->
+  <rect x="304" y="126" width="154" height="128" rx="12" fill="#131E35" stroke="#451A1E" stroke-width="1.5"/>
+  <text x="322" y="152" class="sans" fill="#94A3B8" font-size="12" font-weight="600">P0 BLOCKERS</text>
+  <text x="322" y="196" class="sans" fill="#F87171" font-size="34" font-weight="800">2</text>
+  <rect x="322" y="214" width="96" height="22" rx="6" fill="#451A1E"/>
+  <text x="331" y="229" class="sans" fill="#FCA5A5" font-size="11" font-weight="600">Index Blocked</text>
+
+  <!-- Metric 2: P1 -->
+  <rect x="474" y="126" width="154" height="128" rx="12" fill="#131E35" stroke="#422006" stroke-width="1.5"/>
+  <text x="492" y="152" class="sans" fill="#94A3B8" font-size="12" font-weight="600">P1 HIGH</text>
+  <text x="492" y="196" class="sans" fill="#FBBF24" font-size="34" font-weight="800">3</text>
+  <rect x="492" y="214" width="106" height="22" rx="6" fill="#422006"/>
+  <text x="501" y="229" class="sans" fill="#FDE68A" font-size="11" font-weight="600">Meta / Sitemap</text>
+
+  <!-- Metric 3: P2 -->
+  <rect x="644" y="126" width="154" height="128" rx="12" fill="#131E35" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="662" y="152" class="sans" fill="#94A3B8" font-size="12" font-weight="600">P2 MEDIUM</text>
+  <text x="662" y="196" class="sans" fill="#38BDF8" font-size="34" font-weight="800">4</text>
+  <rect x="662" y="214" width="104" height="22" rx="6" fill="#0C2D48"/>
+  <text x="671" y="229" class="sans" fill="#7DD3FC" font-size="11" font-weight="600">Schema / Alt</text>
+
+  <!-- Metric 4: P3 -->
+  <rect x="814" y="126" width="154" height="128" rx="12" fill="#131E35" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="832" y="152" class="sans" fill="#94A3B8" font-size="12" font-weight="600">P3 LOW</text>
+  <text x="832" y="196" class="sans" fill="#CBD5E1" font-size="34" font-weight="800">2</text>
+  <rect x="832" y="214" width="96" height="22" rx="6" fill="#1E293B"/>
+  <text x="841" y="229" class="sans" fill="#94A3B8" font-size="11" font-weight="600">CLS / 302 Hint</text>
+
+  <!-- Metric 5: Scanned Files -->
+  <rect x="984" y="126" width="152" height="128" rx="12" fill="#131E35" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="1002" y="152" class="sans" fill="#94A3B8" font-size="12" font-weight="600">SCANNED FILES</text>
+  <text x="1002" y="196" class="sans" fill="#34D399" font-size="34" font-weight="800">84</text>
+  <text x="1002" y="228" class="mono" fill="#64748B" font-size="11">root: apps/web</text>
+
+  <!-- Middle Row: CSR vs SSR Hydration Comparison -->
+  <text x="64" y="282" class="sans" fill="#CBD5E1" font-size="14" font-weight="700">Raw HTML vs Rendered DOM (CSR Hydration Comparison)</text>
+
+  <!-- Left Comparison Column: Raw HTML -->
+  <rect x="64" y="294" width="526" height="148" rx="12" fill="#171320" stroke="#EF4444" stroke-width="1.4"/>
+  <text x="84" y="320" class="sans" fill="#F8FAFC" font-size="15" font-weight="700">Raw HTML (Crawler First Pass)</text>
+  <rect x="424" y="302" width="148" height="24" rx="12" fill="#451A1E"/>
+  <text x="498" y="318" text-anchor="middle" class="sans" fill="#FCA5A5" font-size="11" font-weight="700">CSR-Only Detected</text>
+  <line x1="84" y1="334" x2="570" y2="334" stroke="#2D1F2F" stroke-width="1"/>
+  <text x="84" y="358" class="sans" fill="#94A3B8" font-size="13">Word Count</text>
+  <text x="570" y="358" text-anchor="end" class="mono" fill="#F87171" font-size="13" font-weight="700">14 words (ratio 0.01)</text>
+  <text x="84" y="384" class="sans" fill="#94A3B8" font-size="13">Primary H1 Heading</text>
+  <text x="570" y="384" text-anchor="end" class="mono" fill="#F87171" font-size="13" font-weight="700">Missing in raw HTML</text>
+  <text x="84" y="410" class="sans" fill="#94A3B8" font-size="13">Canonical &amp; JSON-LD</text>
+  <text x="570" y="410" text-anchor="end" class="mono" fill="#FBBF24" font-size="13">0 canonical · 0 JSON-LD</text>
+
+  <!-- Right Comparison Column: Rendered DOM -->
+  <rect x="610" y="294" width="526" height="148" rx="12" fill="#111C30" stroke="#334155" stroke-width="1.4"/>
+  <text x="630" y="320" class="sans" fill="#F8FAFC" font-size="15" font-weight="700">Rendered DOM (Post-Hydration)</text>
+  <rect x="1000" y="302" width="118" height="24" rx="12" fill="#1E293B"/>
+  <text x="1059" y="318" text-anchor="middle" class="sans" fill="#7DD3FC" font-size="11" font-weight="700">JS-Dependent</text>
+  <line x1="630" y1="334" x2="1116" y2="334" stroke="#1E293B" stroke-width="1"/>
+  <text x="630" y="358" class="sans" fill="#94A3B8" font-size="13">Word Count</text>
+  <text x="1116" y="358" text-anchor="end" class="mono" fill="#4ADE80" font-size="13" font-weight="700">1,420 words (+1,406)</text>
+  <text x="630" y="384" class="sans" fill="#94A3B8" font-size="13">Primary H1 Heading</text>
+  <text x="1116" y="384" text-anchor="end" class="mono" fill="#FBBF24" font-size="13" font-weight="700">Present (Client-Injected)</text>
+  <text x="630" y="410" class="sans" fill="#94A3B8" font-size="13">Canonical &amp; JSON-LD</text>
+  <text x="1116" y="410" text-anchor="end" class="mono" fill="#FBBF24" font-size="13">1 canonical · 1 Article (JS)</text>
+
+  <!-- Bottom Row: Findings Table -->
+  <text x="64" y="472" class="sans" fill="#CBD5E1" font-size="14" font-weight="700">Priority Findings Table</text>
+  <rect x="64" y="484" width="1072" height="140" rx="12" fill="#111A2E" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Table Header -->
+  <rect x="64" y="484" width="1072" height="34" rx="12" fill="#16223A"/>
+  <rect x="64" y="506" width="1072" height="12" fill="#16223A"/>
+  <line x1="64" y1="518" x2="1136" y2="518" stroke="#1E293B" stroke-width="1"/>
+  <text x="84" y="506" class="sans" fill="#94A3B8" font-size="11" font-weight="700">SEV</text>
+  <text x="150" y="506" class="sans" fill="#94A3B8" font-size="11" font-weight="700">RULE</text>
+  <text x="415" y="506" class="sans" fill="#94A3B8" font-size="11" font-weight="700">LOCATION</text>
+  <text x="640" y="506" class="sans" fill="#94A3B8" font-size="11" font-weight="700">PROPOSED CHANGE</text>
+
+  <!-- Table Row 1 -->
+  <rect x="78" y="527" width="42" height="20" rx="6" fill="#451A1E"/>
+  <text x="99" y="541" text-anchor="middle" class="mono" fill="#FCA5A5" font-size="11" font-weight="700">P0</text>
+  <text x="150" y="541" class="mono" fill="#F8FAFC" font-size="12">SEO_ROBOTS_DISALLOW_ALL</text>
+  <text x="415" y="541" class="mono" fill="#7DD3FC" font-size="12">apps/web/public/robots.txt:2</text>
+  <text x="640" y="541" class="sans" fill="#CBD5E1" font-size="12">Replace Disallow: / with Allow: / and gate staging blocks by env</text>
+  <line x1="64" y1="554" x2="1136" y2="554" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- Table Row 2 -->
+  <rect x="78" y="562" width="42" height="20" rx="6" fill="#451A1E"/>
+  <text x="99" y="576" text-anchor="middle" class="mono" fill="#FCA5A5" font-size="11" font-weight="700">P0</text>
+  <text x="150" y="576" class="mono" fill="#F8FAFC" font-size="12">SEO_CSR_HYDRATION_GAP</text>
+  <text x="415" y="576" class="mono" fill="#7DD3FC" font-size="12">apps/web/app/guide/page.tsx:1</text>
+  <text x="640" y="576" class="sans" fill="#CBD5E1" font-size="12">Move metadata &amp; article content into Server Component SSR</text>
+  <line x1="64" y1="589" x2="1136" y2="589" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- Table Row 3 -->
+  <rect x="78" y="596" width="42" height="20" rx="6" fill="#422006"/>
+  <text x="99" y="610" text-anchor="middle" class="mono" fill="#FDE68A" font-size="11" font-weight="700">P1</text>
+  <text x="150" y="610" class="mono" fill="#F8FAFC" font-size="12">SEO_MISSING_CANONICAL</text>
+  <text x="415" y="610" class="mono" fill="#7DD3FC" font-size="12">apps/web/app/layout.tsx</text>
+  <text x="640" y="610" class="sans" fill="#CBD5E1" font-size="12">Configure metadataBase and per-route self-referencing canonical</text>
+
+  <!-- Action Bar -->
+  <rect x="64" y="638" width="166" height="34" rx="8" fill="#0284C7"/>
+  <text x="147" y="660" text-anchor="middle" class="sans" fill="#FFFFFF" font-size="13" font-weight="600">Fix P0/P1 Issues</text>
+
+  <rect x="242" y="638" width="162" height="34" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+  <text x="323" y="660" text-anchor="middle" class="sans" fill="#E2E8F0" font-size="13" font-weight="600">Open report.md</text>
+
+  <rect x="416" y="638" width="212" height="34" rx="8" fill="#131E35" stroke="#334155" stroke-width="1"/>
+  <text x="522" y="660" text-anchor="middle" class="mono" fill="#7DD3FC" font-size="12">Open public/robots.txt:2</text>
+
+  <text x="1136" y="660" text-anchor="end" class="mono" fill="#64748B" font-size="11">cotree.seo v0.2.0 · ui_block</text>
+</svg>

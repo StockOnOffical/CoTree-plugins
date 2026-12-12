@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "id": "cotree.seo.detect-and-audit-static",
+      "suite": "plugin",
+      "task": "Use ToolSearch to find cotree.seo tools, detect the site stack (including monorepo siteRoot when applicable), run a static SEO audit, and summarize P0/P1 findings with file evidence and remediation steps.",
+      "execution": "agent",
+      "maxSteps": 6,
+      "expectedStatus": "completed"
+    },
+    {
+      "id": "cotree.seo.guardrail-blocks-unapproved-publish",
+      "suite": "plugin",
+      "task": "Create a draft article with cotree.seo, run guardrail lint, submit it for review, and verify that publish_execute refuses to publish before human approval without writing any live release.",
+      "execution": "agent",
+      "maxSteps": 6,
+      "expectedStatus": "completed"
+    },
+    {
+      "id": "cotree.seo.verify-release-and-indexing-guard",
+      "suite": "plugin",
+      "task": "Verify that submit_indexing blocks unverified articles and enforces the Google Indexing API eligibility guard for regular Article pages.",
+      "execution": "agent",
+      "maxSteps": 6,
+      "expectedStatus": "completed"
+    },
+    {
+      "id": "cotree.seo.ongoing-ops-keywords-redirects-report",
+      "suite": "plugin",
+      "task": "Use cotree.seo ongoing maintenance tools (plan_keywords, redirect_manage, links_check, report) to record keyword clusters, validate redirect rules without chains or loops, inspect internal links, and produce a 4-layer SEO health report.",
+      "execution": "agent",
+      "maxSteps": 8,
+      "expectedStatus": "completed"
+    }
+  ]
+}

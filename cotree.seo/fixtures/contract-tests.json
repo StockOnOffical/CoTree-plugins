@@ -1,0 +1,361 @@
+{
+  "files": {
+    "package.json": "{\n  \"name\": \"demo-nextjs-seo-site\",\n  \"private\": true,\n  \"dependencies\": {\n    \"next\": \"15.1.0\",\n    \"react\": \"19.0.0\",\n    \"react-dom\": \"19.0.0\"\n  }\n}\n",
+    "next.config.mjs": "export default { images: { unoptimized: true } };\n",
+    "public/robots.txt": "User-agent: *\nDisallow: /\n",
+    "app/layout.tsx": "export default function RootLayout({ children }: { children: React.ReactNode }) {\n  return <html><body>{children}</body></html>;\n}\n",
+    "app/page.tsx": "export default function HomePage() {\n  return <main><h1>Demo Site</h1><a href=\"/docs/audit\">Audit Checklist</a><img src=\"/hero.png\" /></main>;\n}\n",
+    "app/docs/audit/page.tsx": "export default function AuditDocsPage() {\n  return <main><h1>Audit Docs</h1><a href=\"/\">Home</a></main>;\n}\n",
+    ".seo/cache/raw-csr.html": "<!doctype html><html lang=\"en\"><head><title>App</title></head><body><div id=\"root\"></div></body></html>\n",
+    ".seo/cache/rendered-csr.html": "<!doctype html><html lang=\"en\"><head><title>Complete Next.js SEO Checklist for Production Apps</title><meta name=\"description\" content=\"Step-by-step Next.js App Router SEO guide covering metadata, canonical URLs, sitemaps, and JSON-LD validation.\"><link rel=\"canonical\" href=\"https://docs.acme.example/blog/nextjs-seo\"><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Article\",\"headline\":\"Complete Next.js SEO Checklist for Production Apps\"}</script></head><body><h1>Complete Next.js SEO Checklist for Production Apps</h1><p>This comprehensive engineering guide explains how server-side rendering, canonical links, XML sitemaps, robots directives, and structured data work together to keep modern JavaScript websites crawlable, indexable, and fast for both search engines and human readers across desktop and mobile devices. Follow every verification check before production release to avoid accidental noindex tags, redirect loops, duplicate parameter pages, or missing OpenGraph previews.</p></body></html>\n"
+  },
+  "cases": [
+    {
+      "name": "detect_site fingerprints Next.js App Router and writes .seo/site.json",
+      "commandId": "cotree.seo.detect-site",
+      "input": {
+        "primaryDomain": "https://docs.acme.example",
+        "writeProfile": true
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "status": "detected",
+          "seoDir": ".seo",
+          "profileWritten": true,
+          "stack": {
+            "framework": "nextjs-app-router",
+            "routerKind": "app-router"
+          }
+        }
+      }
+    },
+    {
+      "name": "audit_static detects planted P0/P1/P2 defects and writes .seo/audits report",
+      "commandId": "cotree.seo.audit-static",
+      "input": {
+        "saveReport": true
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "kind": "static",
+          "counts": {
+            "P0": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "audit_runtime compares raw vs rendered HTML and exposes CSR hydration gap",
+      "commandId": "cotree.seo.audit-runtime",
+      "input": {
+        "url": "https://docs.acme.example/blog/nextjs-seo",
+        "rawHtmlFile": ".seo/cache/raw-csr.html",
+        "renderedHtmlFile": ".seo/cache/rendered-csr.html",
+        "observedHttpStatus": 200,
+        "useBrowser": false
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "observationSource": "supplied_html",
+          "csrHydrationGap": {
+            "comparedWithRawHtml": true,
+            "csrOnlyDetected": true
+          }
+        }
+      }
+    },
+    {
+      "name": "audit_pagespeed rejects localhost URL before outbound network",
+      "commandId": "cotree.seo.audit-pagespeed",
+      "input": {
+        "url": "http://localhost:3000/"
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "SEO_PAGESPEED_PUBLIC_URL_REQUIRED"
+      }
+    },
+    {
+      "name": "article_manage blocks secret leakage on draft creation",
+      "commandId": "cotree.seo.article-manage",
+      "input": {
+        "action": "create",
+        "articleId": "secret-leak-test",
+        "slug": "secret-leak-test",
+        "title": "Secret Leak Guard Test Article",
+        "description": "This article intentionally includes a fake GitHub token to test secret redaction.",
+        "targetKeyword": "secret guard",
+        "markdown": "# Secret Leak Guard Test Article\n\nDo not store ghp_1234567890abcdef1234567890abcdef1234 in markdown.\n"
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "SEO_SENSITIVE_CONTENT_BLOCKED"
+      }
+    },
+    {
+      "name": "article_manage creates valid draft under .seo/articles/",
+      "commandId": "cotree.seo.article-manage",
+      "input": {
+        "action": "create",
+        "articleId": "contract-article-01",
+        "slug": "nextjs-app-router-seo-guide",
+        "title": "Next.js App Router Technical SEO Guide",
+        "description": "Practical engineering guide for Next.js App Router metadata, canonical links, robots.ts, sitemap.ts, and structured data verification.",
+        "targetKeyword": "Next.js App Router SEO",
+        "sources": ["https://nextjs.org/docs/app/building-your-application/optimizing/metadata"],
+        "markdown": "# Next.js App Router Technical SEO Guide\n\nNext.js App Router SEO starts with server-rendered HTML, a fixed production metadataBase, and consistent canonical links across every route.\n\n## Core Metadata Setup\n\nConfigure generateMetadata in Server Components so crawlers receive unique titles and descriptions on the initial HTML response without relying on client-side hydration. Keep your robots.ts rules strict for private paths while allowing public documentation routes, and generate sitemap.ts directly from your authoritative content store. See our [technical audit checklist](/docs/audit) and [deployment playbook](/docs/deploy) for step-by-step verification.\n\n![Architecture diagram showing server rendered metadata flow](/images/seo-flow.png)\n\n## Verification Before Release\n\nRun a production build, inspect raw curl HTML against rendered DOM, confirm robots.txt allows public paths, verify canonical tags match the production origin, and confirm sitemap.xml lists the published canonical URL before notifying IndexNow.\n"
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "articleId": "contract-article-01",
+          "status": "drafting"
+        }
+      }
+    },
+    {
+      "name": "article_manage submit_review passes guardrails and freezes contentHash",
+      "commandId": "cotree.seo.article-manage",
+      "input": {
+        "action": "submit_review",
+        "articleId": "contract-article-01"
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "articleId": "contract-article-01",
+          "status": "pending_review",
+          "guardrails": {
+            "passed": true,
+            "blockerCount": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "publish_execute refuses to publish article before human approval",
+      "commandId": "cotree.seo.publish-execute",
+      "input": {
+        "action": "execute",
+        "articleId": "contract-article-01"
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "SEO_NOT_APPROVED"
+      }
+    },
+    {
+      "name": "approve_article refuses mismatched expectedContentHash",
+      "commandId": "cotree.seo.approve-article",
+      "input": {
+        "articleId": "contract-article-01",
+        "expectedContentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "SEO_CONTENT_HASH_DRIFT"
+      }
+    },
+    {
+      "name": "schedule_publish rejects standalone execution outside an active Kernel Session",
+      "commandId": "cotree.seo.schedule-publish",
+      "input": {
+        "action": "list"
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "PLUGIN_ORCHESTRATION_UNAVAILABLE"
+      }
+    },
+    {
+      "name": "submit_indexing blocks unverified article before verify_release",
+      "commandId": "cotree.seo.submit-indexing",
+      "input": {
+        "channel": "indexnow",
+        "articleId": "contract-article-01",
+        "indexNowKey": "demo-indexnow-key-123456"
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "SEO_RELEASE_NOT_VERIFIED"
+      }
+    },
+    {
+      "name": "submit_indexing enforces Google Indexing API eligibility guard",
+      "commandId": "cotree.seo.submit-indexing",
+      "input": {
+        "channel": "google_indexing",
+        "urls": ["https://docs.acme.example/blog/nextjs-app-router-seo-guide"],
+        "schemaType": "Article",
+        "requireVerifiedRelease": false
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "SEO_GOOGLE_INDEXING_INELIGIBLE"
+      }
+    },
+    {
+      "name": "plan_keywords creates keyword cluster and prevents exact cannibalization",
+      "commandId": "cotree.seo.plan-keywords",
+      "input": {
+        "action": "upsert",
+        "clusterId": "kw-audit-01",
+        "primaryKeyword": "technical seo checklist",
+        "secondaryKeywords": ["robots.txt audit", "sitemap verification"],
+        "intent": "informational",
+        "priority": "P1",
+        "targetUrl": "https://docs.acme.example/docs/audit"
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "action": "upsert",
+          "created": true,
+          "totalClusters": 1
+        }
+      }
+    },
+    {
+      "name": "plan_keywords check_cannibalization detects duplicate candidate keyword",
+      "commandId": "cotree.seo.plan-keywords",
+      "input": {
+        "action": "check_cannibalization",
+        "candidateKeyword": "technical seo checklist",
+        "candidateUrl": "https://docs.acme.example/blog/duplicate-checklist"
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "action": "check_cannibalization",
+          "highCount": 1
+        }
+      }
+    },
+    {
+      "name": "redirect_manage saves 301 rule and refuses self-loop",
+      "commandId": "cotree.seo.redirect-manage",
+      "input": {
+        "action": "upsert",
+        "id": "redir-old-audit",
+        "from": "/old-audit",
+        "to": "/docs/audit",
+        "statusCode": 301,
+        "reason": "Consolidated legacy audit guide URL"
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "action": "upsert",
+          "created": true,
+          "totalRules": 1
+        }
+      }
+    },
+    {
+      "name": "redirect_manage blocks direct self-redirect loop",
+      "commandId": "cotree.seo.redirect-manage",
+      "input": {
+        "action": "upsert",
+        "from": "/docs/audit",
+        "to": "/docs/audit",
+        "statusCode": 301,
+        "reason": "Invalid self loop"
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "SEO_REDIRECT_SELF_LOOP"
+      }
+    },
+    {
+      "name": "links_check builds crawl graph and persists crawl-graph.json",
+      "commandId": "cotree.seo.links-check",
+      "input": {
+        "saveSnapshot": true
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "schemaVersion": 1,
+          "homePath": "/",
+          "snapshotPath": ".seo/snapshots/crawl-graph.json"
+        }
+      }
+    },
+    {
+      "name": "track_metrics imports CSV snapshot without fabricating missing metrics",
+      "commandId": "cotree.seo.track-metrics",
+      "input": {
+        "action": "import_snapshot",
+        "periodStart": "2026-11-01",
+        "periodEnd": "2026-11-28",
+        "csvText": "page,query,clicks,impressions,ctr,position\nhttps://docs.acme.example/docs/audit,technical seo checklist,42,800,5.25%,8.4\n"
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "action": "import_snapshot",
+          "source": "csv_import",
+          "importedCount": 1,
+          "skippedCount": 0,
+          "totalClicks": 42,
+          "totalImpressions": 800
+        }
+      }
+    },
+    {
+      "name": "report compiles 4-layer SEO summary report and saves .seo/reports/",
+      "commandId": "cotree.seo.report",
+      "input": {
+        "periodLabel": "2026-11 Contract Snapshot",
+        "saveReport": true
+      },
+      "expected": {
+        "ok": true,
+        "output": {
+          "schemaVersion": 1,
+          "periodLabel": "2026-11 Contract Snapshot",
+          "layers": {
+            "technicalHealth": {
+              "siteProfileConfigured": true
+            },
+            "operationsAndSearchPerformance": {
+              "keywords": {
+                "observed": true,
+                "clusterCount": 1
+              },
+              "redirects": {
+                "observed": true,
+                "ruleCount": 1
+              },
+              "searchPerformance": {
+                "observed": true,
+                "totalClicks": 42
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "workbench_snapshot aggregates workspace SEO state for Custom View",
+      "commandId": "cotree.seo.workbench-snapshot",
+      "input": {},
+      "expected": {
+        "ok": true,
+        "output": {
+          "schemaVersion": 1,
+          "seoDir": ".seo",
+          "keywordsSummary": {
+            "clusterCount": 1
+          },
+          "redirectsSummary": {
+            "ruleCount": 1
+          }
+        }
+      }
+    }
+  ]
+}
