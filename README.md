@@ -1,3 +1,64 @@
+<!-- STOCKON-INTERNAL-ARCHIVE:START -->
+# Internal Repository Archive / 对内仓库档案
+
+> Internal bilingual archive for StockOnOffical. Keep below the original README body. Do not delete this block without review.
+> 本区块为 StockOnOffical 对内双语档案，置于原有 README 正文之上；非评审勿删。
+> Archive verified on / 档案核对日期：`2026-12-16`
+
+## English
+
+### Project Overview
+Public dedicated plugin registry for the CoTree agent platform.
+
+### Origin & History
+Public dedicated plugin registry for CoTree. Upstream personal repo ly-jq/CoTree-plugins; forked into StockOnOffical during consolidation.
+Earliest commit measured in clone: `94c6cab` on 2026-11-07T21:54:23+08:00 — Initial commit
+
+### Previous Names & Renames
+Name CoTree-plugins retained. Upstream: ly-jq/CoTree-plugins.
+
+### Fork & Upstream Source
+Yes — GitHub fork of `ly-jq/CoTree-plugins`.
+
+### Current Version & Status
+Measured version signal: `1.2.0` (file `cotree.voice-tools/package.json`). Default branch `main` @ `e5dfbd5` (2026-12-12T14:04:50Z).
+Default branch: `main`. Latest commit: `e5dfbd5` — feat(seo): add cotree.seo plugin with technical audits, content pipeline, and workbench UI (author: Li Jiaquan, date: 2026-12-12T14:04:50Z). Repo created_at=2026-12-14T14:15:39Z, pushed_at=2026-12-12T14:05:00Z. Topics: cofamily.
+Measured version details:
+- Manifest: `1.2.0` from `cotree.voice-tools/package.json`
+- Manifest: `0.1.2` from `cotree.app-studio/package.json`
+- Manifest: `0.1.0` from `cotree.app-studio/templates/web-app/package.json`
+- Manifest: `0.1.0` from `cotree.seo/package.json`
+- Manifest: `0.2.3` from `cotree.feishu-dingtalk/bridge/package.json`
+- Manifest: `1.2.0` from `cotree.multimodal-tools/package.json`
+
+## 中文
+
+### 项目定位
+智能体插件库：CoTree 智能体平台的公开专属插件库。
+
+### 项目来历
+CoTree 公开专属插件库。上游个人仓 ly-jq/CoTree-plugins；组织归并时 fork 进入 StockOnOffical。
+克隆中测得最早提交：`94c6cab`（2026-11-07T21:54:23+08:00）— Initial commit
+
+### 曾用名与改名记录
+名称保持 CoTree-plugins。上游：ly-jq/CoTree-plugins。
+
+### Fork 来源
+是 — GitHub fork，来源 `ly-jq/CoTree-plugins`。
+
+### 当前版本与最新状态
+实测版本信号：`1.2.0`（文件 `cotree.voice-tools/package.json`）。默认分支 `main` @ `e5dfbd5`（2026-12-12T14:04:50Z）。
+默认分支：`main`。最新提交：`e5dfbd5` — feat(seo): add cotree.seo plugin with technical audits, content pipeline, and workbench UI（作者：Li Jiaquan，日期：2026-12-12T14:04:50Z）。仓库 created_at=2026-12-14T14:15:39Z，pushed_at=2026-12-12T14:05:00Z。Topics：cofamily。
+实测版本细节：
+- 清单文件：`1.2.0`（来自 `cotree.voice-tools/package.json`）
+- 清单文件：`0.1.2`（来自 `cotree.app-studio/package.json`）
+- 清单文件：`0.1.0`（来自 `cotree.app-studio/templates/web-app/package.json`）
+- 清单文件：`0.1.0`（来自 `cotree.seo/package.json`）
+- 清单文件：`0.2.3`（来自 `cotree.feishu-dingtalk/bridge/package.json`）
+- 清单文件：`1.2.0`（来自 `cotree.multimodal-tools/package.json`）
+
+<!-- STOCKON-INTERNAL-ARCHIVE:END -->
+
 # CoTree Plugins (source)
 
 `codex-provider/` is the executable **ChatGPT plan Provider**. Version 0.2.1
